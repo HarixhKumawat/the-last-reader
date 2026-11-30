@@ -1,9 +1,11 @@
 name: release
 
+# The only automatic workflow. Tag a commit with v* and the release runs tests,
+# builds every desktop target and publishes the archives.
+
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
 
 permissions:
   contents: write
@@ -12,8 +14,28 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  test:
+    name: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+      - name: Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-xcb-dev \
+            libdbus-1-dev libfontconfig1-dev libasound2-dev libudev-dev pkg-config
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-test
+      - name: Test
+        run: cargo test --locked
+
   build:
     name: ${{ matrix.name }}
+    needs: test
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -43,26 +65,26 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          cargo build --release --locked -p playbooks --target aarch64-apple-darwin
-          cargo build --release --locked -p playbooks --target x86_64-apple-darwin
+          cargo build --release --locked -p the-last-reader --target aarch64-apple-darwin
+          cargo build --release --locked -p the-last-reader --target x86_64-apple-darwin
           mkdir -p dist
-          tar -czf "dist/playbooks-${GITHUB_REF_NAME}-macos-arm64.tar.gz" -C target/aarch64-apple-darwin/release playbooks
-          tar -czf "dist/playbooks-${GITHUB_REF_NAME}-macos-intel.tar.gz" -C target/x86_64-apple-darwin/release playbooks
+          tar -czf "dist/the-last-reader-${GITHUB_REF_NAME}-macos-arm64.tar.gz" -C target/aarch64-apple-darwin/release the-last-reader
+          tar -czf "dist/the-last-reader-${GITHUB_REF_NAME}-macos-intel.tar.gz" -C target/x86_64-apple-darwin/release the-last-reader
       - name: Build Linux
         if: runner.os == 'Linux'
         run: |
-          cargo build --release --locked -p playbooks
+          cargo build --release --locked -p the-last-reader
           mkdir -p dist
-          tar -czf "dist/playbooks-${GITHUB_REF_NAME}-linux-x64.tar.gz" -C target/release playbooks
+          tar -czf "dist/the-last-reader-${GITHUB_REF_NAME}-linux-x64.tar.gz" -C target/release the-last-reader
       - name: Build Windows
         if: runner.os == 'Windows'
         run: |
-          cargo build --release --locked -p playbooks
+          cargo build --release --locked -p the-last-reader
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path target/release/playbooks.exe -DestinationPath "dist/playbooks-$env:GITHUB_REF_NAME-windows-x64.zip"
+          Compress-Archive -Path target/release/the-last-reader.exe -DestinationPath "dist/the-last-reader-$env:GITHUB_REF_NAME-windows-x64.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: playbooks-${{ matrix.name }}
+          name: the-last-reader-${{ matrix.name }}
           path: dist/*
           if-no-files-found: error
 

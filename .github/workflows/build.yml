@@ -1,9 +1,10 @@
 name: build
 
+# Manual only. Release tags run release.yml; ordinary pushes and pull requests
+# do not spend workflow minutes.
+
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -30,7 +31,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-xcb-dev \
-            libdbus-1-dev libfontconfig1-dev pkg-config
+            libdbus-1-dev libfontconfig1-dev libasound2-dev libudev-dev pkg-config
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: desktop
@@ -40,8 +41,8 @@ jobs:
         run: cargo build --release --locked
       - uses: actions/upload-artifact@v4
         with:
-          name: playbooks-${{ runner.os }}-${{ runner.arch }}
+          name: the-last-reader-${{ runner.os }}-${{ runner.arch }}
           path: |
-            target/release/playbooks
-            target/release/playbooks.exe
+            target/release/the-last-reader
+            target/release/the-last-reader.exe
           if-no-files-found: ignore
