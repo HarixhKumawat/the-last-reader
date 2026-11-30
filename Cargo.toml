@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/playbooks-core", "crates/playbooks-app"]
+members = ["crates/the-last-reader-core", "crates/the-last-reader-app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,7 +8,7 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-playbooks-core = { path = "crates/playbooks-core" }
+the-last-reader-core = { path = "crates/the-last-reader-core" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "33cf66c732ce38e3d3b0de5395bdc584c776d9bb" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

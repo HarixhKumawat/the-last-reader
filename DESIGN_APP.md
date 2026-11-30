@@ -52,7 +52,8 @@ Latin text only is a known gap. Font fallback handles other scripts through the 
 
 ```
 ┌────────────┬──────────────────────────────────────────────┐
-│ Play Books │  Library                    [search] [import]│
+│The Last    │  Library                    [search] [import]│
+│Reader      │                                              │
 │            ├──────────────────────────────────────────────┤
 │ All books  │  ┌────────────── continue reading ──────────┐ │
 │ Reading    │  │ cover   title                           │ │
@@ -74,8 +75,9 @@ Latin text only is a known gap. Font fallback handles other scripts through the 
 - Contents is in-flow: a 300 pt panel pushes the column; it never covers prose.
 - Detail: 820 pt sheet over a 38% scrim; cover 204×306.
 - Settings: 760 pt cards, generous 24 pt padding.
-- Sources: 760 pt cards, one per connector, then the shared OAuth port. Browsing replaces the
-  cards with a breadcrumb and 58 pt file rows; folders show first.
+- Sources: four sections (Cloud accounts, Servers and storage, Catalogs, This computer), 760 pt
+  cards, then the shared OAuth port. Browsing replaces the cards with a breadcrumb and 58 pt file
+  rows; folders show first.
 
 ## Interaction
 

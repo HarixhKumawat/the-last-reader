@@ -13,7 +13,7 @@ Pinned at `33cf66c732ce38e3d3b0de5395bdc584c776d9bb`.
 ## rbook
 
 EPUB 2/3 parsing, https://github.com/DevinSterling/rbook, Apache License 2.0.
-Version 0.7.13. `crates/playbooks-core/tests/fixtures/rbook-example.epub` is its upstream test fixture.
+Version 0.7.13. `crates/the-last-reader-core/tests/fixtures/rbook-example.epub` is its upstream test fixture.
 
 ## Inter
 
@@ -33,4 +33,4 @@ for this project. They are released under the same MIT licence as the code.
 ## Rust dependencies
 
 See `Cargo.lock`. Direct dependencies: `serde`, `serde_json`, `roxmltree`, `zip`, `ureq`, `dirs`,
-`sha2`, `percent-encoding`, `url`, `base64`, `getrandom`, `tempfile`.
+`sha2`, `hmac`, `percent-encoding`, `url`, `base64`, `getrandom`, `tempfile`.

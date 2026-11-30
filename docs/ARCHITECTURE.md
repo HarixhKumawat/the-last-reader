@@ -3,23 +3,23 @@
 ## Layers
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│ playbooks-app                                               │
-│   ui · views · components · theme                           │
-│   state (jobs, poll, one source of truth)                   │
-├─────────────────────────────────────────────────────────────┤
-│ playbooks-core                                              │
+┌──────────────────────────────────────────────────────────────┐
+│ the-last-reader-app                                          │
+│   ui · views · components · theme                            │
+│   state (jobs, poll, one source of truth)                    │
+├──────────────────────────────────────────────────────────────┤
+│ the-last-reader-core                                         │
 │   store · model · epub (rbook) · books_api · auth · remote   │
-├─────────────────────────────────────────────────────────────┤
-│ std fs · rbook · html5ever · ureq · sha2                    │
-└─────────────────────────────────────────────────────────────┘
+├──────────────────────────────────────────────────────────────┤
+│ std fs · rbook · html5ever · ureq · sha2 · hmac              │
+└──────────────────────────────────────────────────────────────┘
 ```
 
 Rules:
 
 - Views read state and return elements. They never touch the network, the filesystem or the store.
 - `State` methods mutate the domain; background work runs in `Latest` jobs and lands in `poll`.
-- `playbooks-core` knows nothing about Rune. It is testable in a plain unit test.
+- `the-last-reader-core` knows nothing about Rune. It is testable in a plain unit test.
 - File names and JSON live in `store`; the UI sees `Book`, `Progress` and `ReaderPrefs`.
 
 Rune itself is the renderer, layout engine, text stack and window shell. There is no HTML, no
@@ -110,15 +110,26 @@ Sources page ──connect──▶ OAuth consent ──loopback──▶ tokens
                     EPUB row ──download──▶ Store::import_bytes
 ```
 
-`remote` splits into one parser per provider: Drive JSON, Graph JSON, Dropbox JSON and a server
-listing. Cloud signing reuses the loopback listener from `auth` with provider-specific authorize
-and token endpoints; Microsoft and Dropbox use PKCE public clients, Google keeps its installed-app
-secret. Tokens refresh 60 seconds before expiry and are written back after each job.
+`remote` splits into one parser per provider: Drive JSON, Graph JSON, Dropbox JSON, Box JSON,
+pCloud JSON, Yandex Disk JSON, WebDAV or HTML, OPDS Atom, S3 XML and a local filesystem walk.
+`Provider::auth()` decides whether a source uses OAuth, an HTTP endpoint, SigV4 or the filesystem.
+
+Cloud signing reuses the loopback listener from `auth` with provider-specific authorize and token
+endpoints. Google, Box, pCloud and Yandex require a client secret; Microsoft and Dropbox use PKCE
+public clients. pCloud reports its US or EU API host in the redirect, so `Tokens.api_host` carries
+it beside the access token. Tokens refresh 60 seconds before expiry and are written back after
+each job. pCloud tokens have no expiry.
 
 The server connector tries `PROPFIND Depth: 1` and parses WebDAV Multi-Status with roxmltree. Any
 non-207 answer falls back to `GET` and the directory index is parsed with html5ever. Both parsers
 keep folders and `.epub` links from the configured origin only. A Basic credential is attached per
 request and never follows a foreign link.
+
+The OPDS connector parses Atom navigation (`rel=subsection`), EPUB acquisitions and `rel=next`.
+Basic credentials apply to the catalog's origin only; a CDN book link gets no credential. The S3
+connector signs `ListObjectsV2` and `GetObject` with SigV4, follows continuation tokens and uses
+virtual-hosted URLs for AWS or path-style URLs for compatible hosts. The local-folder connector
+canonicalizes the configured root and refuses a book path outside it.
 
 Browsing is one folder at a time; a row press pushes a folder or downloads an EPUB. The download
 job imports through the same `Store` path as a picker import, so deduplication, covers and
@@ -197,15 +208,15 @@ finished result, mutates `State` or the store, and returns `true` when a repaint
 keeps blocking HTTP and file parsing off the UI thread, and makes stale answers impossible.
 
 Jobs: import, catalog search, sign-in, shelf sync, EPUB download, cover fetch, connector sign-in,
-cloud/server listing, remote EPUB download.
+source listing, remote EPUB download.
 
 ## Files
 
 ```
-<data>/PlayBooks/
+<data>/The Last Reader/
   library.json    version, books, progress, prefs, Google and connector config (0600)
   tokens.json     0600, Google Books
-  remote-tokens.json  0600, Drive/OneDrive/Dropbox
+  remote-tokens.json  0600, Drive/OneDrive/Dropbox/Box/pCloud/Yandex
   books/          <hash>.epub
   covers/         <id>.<ext>
   cache/<book>/   chapter images extracted for the decoder
@@ -220,4 +231,5 @@ cannot truncate the shelf and credentials stay owner-only.
 - Generated covers are drawn by the UI when an EPUB has no cover image. Rune's SVG decoder does
   not load text, so cover art with typography should arrive as a raster image.
 - Google's "My Library" is the closest documented surface to Play Books. It is not Play Books.
-- Connectors copy one EPUB at a time; there is no watcher, recursive crawl or two-way sync.
+- Sources copy one EPUB at a time; there is no watcher, recursive crawl or two-way sync.
+- OPDS 2.0 JSON, Calibre's `metadata.db` and S3 presigned links are not supported.

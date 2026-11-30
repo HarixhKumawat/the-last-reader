@@ -4,29 +4,30 @@ Releases are built by GitHub Actions on native runners. No cross-compilers.
 
 | Artifact | Runner | Target |
 | --- | --- | --- |
-| `playbooks-<tag>-macos-arm64.tar.gz` | `macos-14` | `aarch64-apple-darwin` |
-| `playbooks-<tag>-macos-intel.tar.gz` | `macos-14` | `x86_64-apple-darwin` |
-| `playbooks-<tag>-windows-x64.zip` | `windows-latest` | `x86_64-pc-windows-msvc` |
-| `playbooks-<tag>-linux-x64.tar.gz` | `ubuntu-24.04` | `x86_64-unknown-linux-gnu` |
+| `the-last-reader-<tag>-macos-arm64.tar.gz` | `macos-15` | `aarch64-apple-darwin` |
+| `the-last-reader-<tag>-macos-intel.tar.gz` | `macos-15` | `x86_64-apple-darwin` |
+| `the-last-reader-<tag>-windows-x64.zip` | `windows-latest` | `x86_64-pc-windows-msvc` |
+| `the-last-reader-<tag>-linux-x64.tar.gz` | `ubuntu-24.04` | `x86_64-unknown-linux-gnu` |
 
 ## Release
 
 ```sh
-git tag v0.1.0
+git tag -a v0.1.0 -m "The Last Reader 0.1.0"
 git push origin v0.1.0
 ```
 
-`.github/workflows/release.yml` builds all four artifacts and publishes a GitHub Release with
-generated notes. Pushing a branch runs `.github/workflows/build.yml` for tests and a release build,
-but does not publish.
+`.github/workflows/release.yml` runs the tests once on Ubuntu, then builds all four artifacts and
+publishes a GitHub Release with generated notes. It runs only on `v*` tags. Ordinary pushes and pull
+requests do not run a workflow. `.github/workflows/build.yml` is manual (`workflow_dispatch`) for a
+debug build on all three runners.
 
 ## Local development
 
 Rust 1.99.1 is pinned. The normal build is:
 
 ```sh
-cargo build --release -p playbooks
-cargo run -p playbooks
+cargo build --release -p the-last-reader
+cargo run -p the-last-reader
 cargo test
 ```
 

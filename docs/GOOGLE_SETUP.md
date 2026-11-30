@@ -6,7 +6,7 @@ Google has no public Play Books API. This app reads the **Google Books API** and
 ## 1. Project
 
 1. Open <https://console.cloud.google.com/>.
-2. Create a project (for example `playbooks-desktop`).
+2. Create a project (for example `the-last-reader-desktop`).
 3. **APIs & Services → Library → Books API → Enable**.
 
 ## 2. OAuth consent

@@ -782,6 +782,7 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer",
  "crypto-common",
+ "subtle",
 ]
 
 [[package]]
@@ -1326,6 +1327,15 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
+name = "hmac"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
+dependencies = [
+ "digest",
+]
 
 [[package]]
 name = "html5ever"
@@ -2661,38 +2671,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
-name = "playbooks"
-version = "0.1.0"
-dependencies = [
- "playbooks-core",
- "rune",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "playbooks-core"
-version = "0.1.0"
-dependencies = [
- "base64",
- "dirs",
- "getrandom 0.3.4",
- "html5ever",
- "markup5ever_rcdom",
- "percent-encoding",
- "rbook",
- "roxmltree 0.20.0",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "ureq",
- "url",
- "zip 2.6.1",
-]
-
-[[package]]
 name = "png"
 version = "0.17.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3887,6 +3865,39 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
 dependencies = [
  "winapi-util",
+]
+
+[[package]]
+name = "the-last-reader"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "the-last-reader-core",
+]
+
+[[package]]
+name = "the-last-reader-core"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "dirs",
+ "getrandom 0.3.4",
+ "hmac",
+ "html5ever",
+ "markup5ever_rcdom",
+ "percent-encoding",
+ "rbook",
+ "roxmltree 0.20.0",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "ureq",
+ "url",
+ "zip 2.6.1",
 ]
 
 [[package]]

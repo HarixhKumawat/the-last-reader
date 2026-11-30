@@ -1,0 +1,18 @@
+[package]
+name = "the-last-reader"
+description = "A local-first EPUB reader with a Google Books catalog"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rune = { workspace = true, features = ["native-file-dialog"] }
+the-last-reader-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -123,7 +123,7 @@ def build_book(slug, title, author, description, publisher, bg, ink, destination
     opf = f'''<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-  <dc:identifier id="uid">urn:uuid:playbooks-{slug}</dc:identifier>
+  <dc:identifier id="uid">urn:uuid:the-last-reader-{slug}</dc:identifier>
   <dc:title>{q(title)}</dc:title>
   <dc:creator>{q(author)}</dc:creator>
   <dc:language>en</dc:language>

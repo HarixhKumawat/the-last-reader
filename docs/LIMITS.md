@@ -44,13 +44,18 @@ Free catalog EPUBs without `acsTokenLink` download and read normally.
 - No two-page spread, no pagination mode, no text-to-speech, no search inside a book.
 - Chapter navigation is spine order; a malformed EPUB may expose odd chapter titles.
 
-## Connectors
+## Sources
 
-- Google Drive, OneDrive, Dropbox and server folders are read-only and need your own app
+- Google Drive, OneDrive, Dropbox, Box, pCloud and Yandex Disk are read-only and need your own app
   registrations.
-- Browsing is one folder at a time, capped at 1,000 entries. There is no recursive crawl, watcher
-  or two-way sync.
-- Server folders need WebDAV or a directory index. OPDS and Calibre libraries are not parsed.
+- WebDAV, HTTP directories, OPDS 1.2 catalogs, S3-compatible buckets and local folders are also
+  read-only.
+- Browsing is one folder, bucket or catalog at a time, capped at 1,000 entries. There is no
+  recursive crawl, watcher or two-way sync.
+- OPDS 2.0 JSON feeds, search forms and borrow or purchase links are not supported.
+- S3 uses `ListObjectsV2`; the IAM policy needs `s3:ListBucket` and `s3:GetObject`.
+- pCloud tokens do not expire. Yandex tokens refresh automatically.
+- A local folder path that resolves outside the configured folder is refused.
 - A downloaded book is a local copy; removing it does not touch the remote file.
 - Only EPUB files are listed. PDFs, DRM-locked files and other formats are hidden.
 
@@ -60,7 +65,7 @@ Free catalog EPUBs without `acsTokenLink` download and read normally.
   or app registration.
 - Desktop OAuth uses a loopback redirect. A firewall that blocks `127.0.0.1:8976` breaks sign-in.
 - Tokens are stored in `0600` JSON files, not the OS keychain. `library.json` (client ids, secrets,
-  API key, server password) is also `0600`. Use HTTPS for a server with Basic credentials.
+  API key, server passwords, S3 keys) is also `0600`. Use HTTPS for a server with Basic credentials.
 - Google may require app verification for wider distribution. Personal test users are fine.
 - A server link on another origin is refused, so a stray external link cannot receive the Basic
   credential.
@@ -82,7 +87,8 @@ Free catalog EPUBs without `acsTokenLink` download and read normally.
 
 ## Data
 
-- The library is a JSON file plus EPUBs and covers. Back it up by copying the folder.
+- The library is a JSON file plus EPUBs and covers. Back it up by copying the folder. An existing
+  `PlayBooks` folder is moved to `The Last Reader` on first launch.
 - No database migration beyond the version check; a newer `library.json` refuses to open rather
   than corrupt.
 - Removing a book deletes its EPUB, cover and progress. Chapter image cache may remain.
