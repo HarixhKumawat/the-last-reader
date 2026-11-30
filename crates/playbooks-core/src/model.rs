@@ -4,6 +4,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::remote::RemoteConfig;
+
 /// Seconds since the Unix epoch. Library files sort and expire by this.
 pub fn now_secs() -> i64 {
     std::time::SystemTime::now()
@@ -230,6 +232,8 @@ pub struct Library {
     pub prefs: ReaderPrefs,
     #[serde(default)]
     pub google: GoogleConfig,
+    #[serde(default)]
+    pub remote: RemoteConfig,
 }
 
 impl Default for Library {
@@ -240,6 +244,7 @@ impl Default for Library {
             progress: std::collections::BTreeMap::new(),
             prefs: ReaderPrefs::default(),
             google: GoogleConfig::default(),
+            remote: RemoteConfig::default(),
         }
     }
 }

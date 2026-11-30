@@ -159,7 +159,7 @@ pub fn code_from_request(request: &str, expected_state: &str) -> Result<String> 
     }
 
     if let Some(error) = error {
-        return Err(Error::Auth(format!("Google refused the sign-in: {error}")));
+        return Err(Error::Auth(format!("Sign-in was refused: {error}")));
     }
     if code.is_none() && state.is_none() {
         return Err(Error::Auth("this is not an OAuth redirect".into()));
@@ -167,7 +167,7 @@ pub fn code_from_request(request: &str, expected_state: &str) -> Result<String> 
     if state.as_deref() != Some(expected_state) {
         return Err(Error::Auth("sign-in state did not match; try again".into()));
     }
-    code.ok_or_else(|| Error::Auth("Google returned no authorization code".into()))
+    code.ok_or_else(|| Error::Auth("The provider returned no authorization code".into()))
 }
 
 fn respond(stream: &mut TcpStream, ok: bool) {

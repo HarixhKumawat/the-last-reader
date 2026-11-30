@@ -59,9 +59,10 @@ Latin text only is a known gap. Font fallback handles other scripts through the 
 │ Finished   │  │         author      progress   [resume] │ │
 │ Downloaded │  └─────────────────────────────────────────┘ │
 │            │  [All] [Reading] [Finished] [Downloaded]     │
-│ Google     │  ┌────┐ ┌────┐ ┌────┐ ┌────┐                 │
-│  sync      │  │book│ │book│ │book│ │book│                 │
-│  search    │  └────┘ └────┘ └────┘ └────┘                 │
+│ Sources    │  ┌────┐ ┌────┐ ┌────┐ ┌────┐                 │
+│ Google     │  │book│ │book│ │book│ │book│                 │
+│  sync      │  └────┘ └────┘ └────┘ └────┘                 │
+│  search    │                                              │
 │            │                                              │
 │ Settings   │                                              │
 └────────────┴──────────────────────────────────────────────┘
@@ -73,6 +74,8 @@ Latin text only is a known gap. Font fallback handles other scripts through the 
 - Contents is in-flow: a 300 pt panel pushes the column; it never covers prose.
 - Detail: 820 pt sheet over a 38% scrim; cover 204×306.
 - Settings: 760 pt cards, generous 24 pt padding.
+- Sources: 760 pt cards, one per connector, then the shared OAuth port. Browsing replaces the
+  cards with a breadcrumb and 58 pt file rows; folders show first.
 
 ## Interaction
 
@@ -97,6 +100,8 @@ book earns one quiet toast: "Finished. Nicely read."
   open, with the path and a retry.
 - **DRM:** gold badge, one sentence, link to Play Books.
 - **Server:** URL field accepts an EPUB or an HTML page; one clear paragraph explains the result.
+- **Sources:** a cloud folder lists folders and EPUBs only; a press imports one book and leaves the
+  browser open. Errors sit inline with a retry; the credential copy stays quiet.
 - **Brightness:** an app-level dim overlay, 0–100. Footer reads `Light 80%`; at 0 the overlay is
   5% short of black and ↑ still restores it.
 

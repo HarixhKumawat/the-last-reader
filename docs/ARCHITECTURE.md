@@ -9,7 +9,7 @@
 │   state (jobs, poll, one source of truth)                   │
 ├─────────────────────────────────────────────────────────────┤
 │ playbooks-core                                              │
-│   store · model · epub (rbook) · books_api · auth            │
+│   store · model · epub (rbook) · books_api · auth · remote   │
 ├─────────────────────────────────────────────────────────────┤
 │ std fs · rbook · html5ever · ureq · sha2                    │
 └─────────────────────────────────────────────────────────────┘
@@ -100,6 +100,30 @@ URL ──▶ ureq GET ──▶ starts with PK? ──yes──▶ Store::impor
 Remote HTML images are not fetched; text and headings are. An HTML page gets a synthetic OPF, nav,
 spine and `dc:source` with the URL.
 
+## Connected shelves
+
+```
+Sources page ──connect──▶ OAuth consent ──loopback──▶ tokens (remote-tokens.json)
+     │                                                        │
+     └──browse──▶ provider folder listing ◀───────────────────┘
+                        │
+                    EPUB row ──download──▶ Store::import_bytes
+```
+
+`remote` splits into one parser per provider: Drive JSON, Graph JSON, Dropbox JSON and a server
+listing. Cloud signing reuses the loopback listener from `auth` with provider-specific authorize
+and token endpoints; Microsoft and Dropbox use PKCE public clients, Google keeps its installed-app
+secret. Tokens refresh 60 seconds before expiry and are written back after each job.
+
+The server connector tries `PROPFIND Depth: 1` and parses WebDAV Multi-Status with roxmltree. Any
+non-207 answer falls back to `GET` and the directory index is parsed with html5ever. Both parsers
+keep folders and `.epub` links from the configured origin only. A Basic credential is attached per
+request and never follows a foreign link.
+
+Browsing is one folder at a time; a row press pushes a folder or downloads an EPUB. The download
+job imports through the same `Store` path as a picker import, so deduplication, covers and
+progress behave identically.
+
 ## Reader chrome
 
 - Top bar reserves a macOS traffic-light band (`TITLEBAR_INSET`), or zero in full screen.
@@ -172,14 +196,16 @@ before expiry; the refresh token is kept when Google omits a new one.
 finished result, mutates `State` or the store, and returns `true` when a repaint is needed. This
 keeps blocking HTTP and file parsing off the UI thread, and makes stale answers impossible.
 
-Jobs: import, catalog search, sign-in, shelf sync, EPUB download, cover fetch.
+Jobs: import, catalog search, sign-in, shelf sync, EPUB download, cover fetch, connector sign-in,
+cloud/server listing, remote EPUB download.
 
 ## Files
 
 ```
 <data>/PlayBooks/
-  library.json    version, books, progress, prefs, Google config (0600)
-  tokens.json     0600
+  library.json    version, books, progress, prefs, Google and connector config (0600)
+  tokens.json     0600, Google Books
+  remote-tokens.json  0600, Drive/OneDrive/Dropbox
   books/          <hash>.epub
   covers/         <id>.<ext>
   cache/<book>/   chapter images extracted for the decoder
@@ -194,3 +220,4 @@ cannot truncate the shelf and credentials stay owner-only.
 - Generated covers are drawn by the UI when an EPUB has no cover image. Rune's SVG decoder does
   not load text, so cover art with typography should arrive as a raster image.
 - Google's "My Library" is the closest documented surface to Play Books. It is not Play Books.
+- Connectors copy one EPUB at a time; there is no watcher, recursive crawl or two-way sync.

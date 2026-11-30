@@ -6,7 +6,7 @@
 cargo test
 ```
 
-53 tests, no network:
+78 tests, no network:
 
 | Area | Tests | What they pin |
 | --- | --- | --- |
@@ -15,7 +15,8 @@ cargo test
 | Google Books | 6 | search, DRM links, bearer, shelf ids, bad JSON, library dedupe |
 | HTML import | 2 | title, one-page EPUB, malformed HTML |
 | OAuth | 8 | PKCE URL, redirect parsing, state check, code exchange, refresh, token file mode, loopback |
-| App UI | 14 | cover → reader, chapters, filters, progress/scroll restore, brightness keys, full screen prefs, server dialog/import, images, percent math |
+| Connectors | 21 | Drive/Graph/Dropbox payloads and pagination, downloads, WebDAV, autoindex, Basic auth, origin guard, PKCE forms, token vault, config persistence |
+| App UI | 18 | cover → reader, chapters, filters, progress/scroll restore, brightness keys, full screen prefs, server dialog/import, images, percent math, Sources save, server browse/import, browser rows, escape order |
 
 The UI tests build the real view for a 1180×740 window, seed a temporary library, click elements by
 key through `rune::Runtime`, and assert the resulting state.
@@ -31,6 +32,8 @@ cargo run -p playbooks -- --snap target/detail.png --scene detail --theme light 
 cargo run -p playbooks -- --snap target/settings.png --scene settings --theme light
 cargo run -p playbooks -- --snap target/search.png --scene search --theme light
 cargo run -p playbooks -- --snap target/server.png --scene url --theme light
+cargo run -p playbooks -- --snap target/sources.png --scene sources --theme light
+cargo run -p playbooks -- --snap target/browse.png --scene browse --theme light
 cargo run -p playbooks -- --snap target/dim.png --scene dim
 cargo run -p playbooks -- --tree target/tree.json --scene reader
 ```
@@ -41,7 +44,8 @@ first-frame snapshot shows the typographic fallback and alt text.
 `--tree` dumps element rects, text styles and accessibility bounds. Use it to verify a layout rather
 than eyeballing a PNG.
 
-Scenes: `reader`, `illustration`, `detail`, `search`, `settings`, `prefs`, `toc`, `url`, `dim`.
+Scenes: `reader`, `illustration`, `detail`, `search`, `settings`, `sources`, `browse`, `prefs`,
+`toc`, `url`, `dim`.
 
 Keyboard check: `--script` with three `{"type":"key","name":"Down"}` events leaves the footer at
 `Light 85%`.
@@ -71,6 +75,10 @@ It reports 50 chapters, 0 empty sections and multi-sentence paragraphs.
 12. In the reader, ↓/↑ dim and brighten; ⌘↓ moves one point; at 8% one more press reaches 0%.
 13. Enable Full screen in Settings; opening a book hides the window chrome, closing restores it.
 14. From URL: serve an HTML page locally (`python3 -m http.server`) and import it.
+15. Sources: connect Drive, OneDrive or Dropbox with your app registration; browse a folder and add
+    an EPUB. Disconnect removes the token.
+16. Server directory: serve a folder (`python3 -m http.server`), browse it from Sources, add an
+    EPUB. A WebDAV folder follows the same path.
 
 ## Failure injection
 

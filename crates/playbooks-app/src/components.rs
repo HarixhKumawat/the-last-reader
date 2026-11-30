@@ -24,8 +24,13 @@ pub const I_PLUS: &str = "M12 5v14 M5 12h14";
 pub const I_MINUS: &str = "M5 12h14";
 pub const I_LEFT: &str = "M15 6l-6 6 6 6";
 pub const I_RIGHT: &str = "M9 6l6 6-6 6";
+pub const I_UP: &str = "M12 19V5 M5 12l7-7 7 7";
 pub const I_SYNC: &str =
     "M20 5v5h-5 M4 19v-5h5 M6.1 9a7 7 0 0 1 11.2-2.2L20 10 M4 14l2.7 3.2A7 7 0 0 0 17.9 15";
+pub const I_FOLDER: &str =
+    "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z";
+pub const I_FILE: &str = "M7 3h7l4 4v14H7z M14 3v4h4";
+pub const I_CLOUD: &str = "M7 18a4 4 0 0 1 .6-8A6 6 0 0 1 19 11a3.5 3.5 0 0 1-.5 7";
 
 const I_BOOKMARK: &str = "M6 3h12v18l-6-4-6 4z";
 
@@ -448,7 +453,18 @@ pub fn sidebar(state: &State, cx: &mut Cx<State>) -> El {
         .child(px(row().gap(0.0).pl(6.0).child(wordmark(&p))))
         .child(el().h(30.0))
         .child(px(navs))
-        .child(el().h(24.0))
+        .child(el().h(20.0))
+        .child(px(overline("SHELVES", p.faint)))
+        .child(el().h(8.0))
+        .child(px(nav(
+            "sources",
+            "Sources",
+            I_CLOUD,
+            state.page == Page::Sources,
+            &p,
+            |state: &mut State| state.set_page(Page::Sources),
+        )))
+        .child(el().h(20.0))
         .child(px(overline("GOOGLE", p.faint)))
         .child(el().h(10.0))
         .child(px(google_row))

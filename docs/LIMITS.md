@@ -44,18 +44,31 @@ Free catalog EPUBs without `acsTokenLink` download and read normally.
 - No two-page spread, no pagination mode, no text-to-speech, no search inside a book.
 - Chapter navigation is spine order; a malformed EPUB may expose odd chapter titles.
 
+## Connectors
+
+- Google Drive, OneDrive, Dropbox and server folders are read-only and need your own app
+  registrations.
+- Browsing is one folder at a time, capped at 1,000 entries. There is no recursive crawl, watcher
+  or two-way sync.
+- Server folders need WebDAV or a directory index. OPDS and Calibre libraries are not parsed.
+- A downloaded book is a local copy; removing it does not touch the remote file.
+- Only EPUB files are listed. PDFs, DRM-locked files and other formats are hidden.
+
 ## Authentication
 
-- You must own the OAuth client and API key.
+- You must own the OAuth client and API key. Each cloud connector also needs its own cloud project
+  or app registration.
 - Desktop OAuth uses a loopback redirect. A firewall that blocks `127.0.0.1:8976` breaks sign-in.
-- Tokens are stored in a `0600` JSON file, not the OS keychain. `library.json` (client id,
-  secret, API key) is also `0600`.
+- Tokens are stored in `0600` JSON files, not the OS keychain. `library.json` (client ids, secrets,
+  API key, server password) is also `0600`. Use HTTPS for a server with Basic credentials.
 - Google may require app verification for wider distribution. Personal test users are fine.
+- A server link on another origin is refused, so a stray external link cannot receive the Basic
+  credential.
 
 ## Network
 
 - Import, reading, progress and covers work offline.
-- Catalog search, sync and downloads need the network.
+- Catalog search, sync, cloud connectors and downloads need the network.
 - A missing API key usually means `429`, not a friendly empty result.
 
 ## Platform

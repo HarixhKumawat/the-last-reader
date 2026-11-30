@@ -8,6 +8,7 @@ pub mod epub;
 pub mod error;
 pub mod html_import;
 pub mod model;
+pub mod remote;
 pub mod store;
 
 pub use epub::{Block, Chapter, ChapterInfo, Epub, InlineSpan, TextKind};

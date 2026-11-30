@@ -9,7 +9,10 @@ use playbooks_core::auth::{self, Tokens};
 use playbooks_core::books_api::{self, Http, Net, Shelf, Volume};
 use playbooks_core::epub::{Block, ChapterInfo, Epub};
 use playbooks_core::model::{Book, BookId, GoogleConfig, Location, ReaderPrefs};
-use playbooks_core::store::Store;
+use playbooks_core::remote::{
+    self, Entry, Folder, Listing, Provider, RemoteConfig, ServerConfig, TokenVault, oauth,
+};
+use playbooks_core::store::{Imported, Store};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SaveMode {
@@ -28,6 +31,7 @@ pub enum Page {
     #[default]
     Library,
     Search,
+    Sources,
     Settings,
 }
 
@@ -126,6 +130,87 @@ pub struct GoogleState {
     pub last_sync: Option<String>,
 }
 
+/// Source credentials, edited on the Sources page. Server passwords live with the library,
+/// which is owner-only.
+pub struct RemoteForm {
+    pub drive_id: TextEdit,
+    pub drive_secret: TextEdit,
+    pub onedrive_id: TextEdit,
+    pub dropbox_key: TextEdit,
+    pub dropbox_secret: TextEdit,
+    pub server_url: TextEdit,
+    pub server_user: TextEdit,
+    pub server_password: TextEdit,
+    pub port: TextEdit,
+}
+
+impl RemoteForm {
+    fn from_config(config: &RemoteConfig) -> Self {
+        Self {
+            drive_id: TextEdit::new(config.drive.client_id.clone()),
+            drive_secret: TextEdit::new(config.drive.client_secret.clone()),
+            onedrive_id: TextEdit::new(config.onedrive.client_id.clone()),
+            dropbox_key: TextEdit::new(config.dropbox.client_id.clone()),
+            dropbox_secret: TextEdit::new(config.dropbox.client_secret.clone()),
+            server_url: TextEdit::new(config.server.url.clone()),
+            server_user: TextEdit::new(config.server.username.clone()),
+            server_password: TextEdit::new(config.server.password.clone()),
+            port: TextEdit::new(config.port.to_string()),
+        }
+    }
+
+    pub fn config(&self) -> RemoteConfig {
+        RemoteConfig {
+            port: self
+                .port
+                .text
+                .trim()
+                .parse()
+                .unwrap_or(playbooks_core::remote::DEFAULT_REMOTE_PORT),
+            drive: playbooks_core::remote::OAuthApp {
+                client_id: self.drive_id.text.trim().to_string(),
+                client_secret: self.drive_secret.text.trim().to_string(),
+            },
+            onedrive: playbooks_core::remote::OAuthApp {
+                client_id: self.onedrive_id.text.trim().to_string(),
+                client_secret: String::new(),
+            },
+            dropbox: playbooks_core::remote::OAuthApp {
+                client_id: self.dropbox_key.text.trim().to_string(),
+                client_secret: self.dropbox_secret.text.trim().to_string(),
+            },
+            server: ServerConfig {
+                url: self.server_url.text.trim().to_string(),
+                username: self.server_user.text.trim().to_string(),
+                password: self.server_password.text.clone(),
+            },
+        }
+    }
+}
+
+/// A folder being browsed, from the root down to the current level.
+pub struct Browse {
+    pub provider: Provider,
+    pub levels: Vec<Folder>,
+    pub entries: Vec<Entry>,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub downloading: Option<String>,
+}
+
+impl Browse {
+    pub fn folder(&self) -> Option<&Folder> {
+        self.levels.last()
+    }
+}
+
+#[derive(Default)]
+pub struct RemoteState {
+    pub tokens: HashMap<Provider, Tokens>,
+    pub signing_in: Option<Provider>,
+    pub browse: Option<Browse>,
+}
+
 #[derive(Default)]
 struct Jobs {
     import: Latest<Result<BookId, String>>,
@@ -134,6 +219,9 @@ struct Jobs {
     signin: Latest<Result<Tokens, String>>,
     download: Latest<Result<Vec<u8>, String>>,
     covers: Latest<Vec<CoverImage>>,
+    remote_list: Latest<Result<RemoteList, String>>,
+    remote_get: Latest<Result<Imported, String>>,
+    remote_signin: Latest<Result<(Provider, Tokens), String>>,
 }
 
 pub struct State {
@@ -151,6 +239,8 @@ pub struct State {
 
     pub settings: SettingsForm,
     pub google: GoogleState,
+    pub remote_form: RemoteForm,
+    pub remote: RemoteState,
 
     pub catalog: Vec<Volume>,
     pub search_busy: bool,
@@ -201,6 +291,8 @@ impl State {
     fn blank(root: PathBuf) -> Self {
         let config = GoogleConfig::default();
         let tokens = auth::TokenStore::new(&root).load();
+        let remote_config = RemoteConfig::default();
+        let remote_tokens = TokenVault::new(&root).load().into_iter().collect();
         Self {
             root,
             store: None,
@@ -216,6 +308,11 @@ impl State {
             google: GoogleState {
                 tokens,
                 ..GoogleState::default()
+            },
+            remote_form: RemoteForm::from_config(&remote_config),
+            remote: RemoteState {
+                tokens: remote_tokens,
+                ..RemoteState::default()
             },
             catalog: Vec::new(),
             search_busy: false,
@@ -243,9 +340,11 @@ impl State {
     pub fn new(store: Store) -> Self {
         let root = store.root().to_path_buf();
         let config = store.google_config().clone();
+        let remote = store.remote_config().clone();
         let mut state = Self::blank(root);
         state.store = Some(store);
         state.settings = SettingsForm::from_config(&config);
+        state.remote_form = RemoteForm::from_config(&remote);
         state
     }
 
@@ -256,6 +355,9 @@ impl State {
         self.jobs.signin.set_waker(waker.clone());
         self.jobs.download.set_waker(waker.clone());
         self.jobs.covers.set_waker(waker.clone());
+        self.jobs.remote_list.set_waker(waker.clone());
+        self.jobs.remote_get.set_waker(waker.clone());
+        self.jobs.remote_signin.set_waker(waker.clone());
         self.cache = Some(ImageCache::new(waker));
     }
 
@@ -836,6 +938,10 @@ impl State {
     }
 
     pub fn sign_in(&mut self) {
+        if self.remote.signing_in.is_some() {
+            self.toast("Finish the cloud sign-in first.");
+            return;
+        }
         let config = self.settings.config();
         if !config.is_configured() {
             self.toast("Add your Google client id and secret first.");
@@ -875,6 +981,320 @@ impl State {
             });
     }
 
+    // --- Connected shelves --------------------------------------------------
+
+    pub fn remote_config(&self) -> RemoteConfig {
+        self.store
+            .as_ref()
+            .map(|store| store.remote_config().clone())
+            .unwrap_or_else(|| self.remote_form.config())
+    }
+
+    pub fn save_remote_form(&mut self) {
+        let config = self.remote_form.config();
+        let saved = self
+            .store
+            .as_mut()
+            .map(|store| store.set_remote_config(config));
+        match saved {
+            Some(Err(error)) => self.toast(format!("Could not save sources: {error}")),
+            Some(Ok(())) => self.toast("Sources saved."),
+            None => self.toast("Library is unavailable."),
+        }
+    }
+
+    pub fn source_connected(&self, provider: Provider) -> bool {
+        match provider {
+            Provider::Server => self.remote_config().server.is_configured(),
+            cloud => self.remote.tokens.contains_key(&cloud),
+        }
+    }
+
+    pub fn connected_sources(&self) -> usize {
+        Provider::ALL
+            .into_iter()
+            .filter(|provider| self.source_connected(*provider))
+            .count()
+    }
+
+    pub fn connect_source(&mut self, provider: Provider) {
+        if provider == Provider::Server {
+            self.save_remote_form();
+            self.browse_source(provider);
+            return;
+        }
+        if self.remote.signing_in.is_some() {
+            return;
+        }
+        if self.signin_busy {
+            self.toast("Finish the Google Books sign-in first.");
+            return;
+        }
+
+        let config = self.remote_form.config();
+        if !config.is_configured(provider) {
+            self.toast(format!(
+                "Add your {} app credentials first.",
+                provider.name()
+            ));
+            return;
+        }
+        if let Some(store) = &mut self.store {
+            let _ = store.set_remote_config(config.clone());
+        }
+        if self.remote.tokens.contains_key(&provider) {
+            self.browse_source(provider);
+            return;
+        }
+
+        self.remote.signing_in = Some(provider);
+        self.jobs
+            .remote_signin
+            .request((provider, config), |(provider, config)| {
+                let app = config
+                    .app(provider)
+                    .cloned()
+                    .ok_or_else(|| format!("{} needs no OAuth", provider.name()))?;
+                let (login, code) = oauth::sign_in(provider, &app, config.port)
+                    .map_err(|error| error.to_string())?;
+                let wire = remote::Net::new();
+                oauth::exchange(&wire, provider, &app, &login, &code)
+                    .map(|tokens| (provider, tokens))
+                    .map_err(|error| error.to_string())
+            });
+    }
+
+    pub fn disconnect_source(&mut self, provider: Provider) {
+        let _ = TokenVault::new(&self.root).clear(provider);
+        self.remote.tokens.remove(&provider);
+
+        if provider == Provider::Server {
+            self.remote_form.server_url = TextEdit::new("");
+            self.remote_form.server_user = TextEdit::new("");
+            self.remote_form.server_password = TextEdit::new("");
+            if let Some(store) = &mut self.store {
+                let _ = store.set_remote_config(self.remote_form.config());
+            }
+        }
+        if self
+            .remote
+            .browse
+            .as_ref()
+            .is_some_and(|browse| browse.provider == provider)
+        {
+            self.remote.browse = None;
+        }
+        self.toast(match provider {
+            Provider::Server => "Server folder removed.".to_string(),
+            cloud => format!("Disconnected {}.", cloud.name()),
+        });
+    }
+
+    pub fn browse_source(&mut self, provider: Provider) {
+        let config = self.remote_form.config();
+        if let Some(store) = &mut self.store {
+            let _ = store.set_remote_config(config.clone());
+        }
+
+        if provider.is_cloud() && !self.remote.tokens.contains_key(&provider) {
+            self.toast(format!("Connect {} first.", provider.name()));
+            return;
+        }
+
+        let root = match Folder::root(provider, &config) {
+            Ok(root) => root,
+            Err(error) => {
+                self.toast(error.to_string());
+                return;
+            }
+        };
+
+        self.remote.browse = Some(Browse {
+            provider,
+            levels: vec![root],
+            entries: Vec::new(),
+            busy: true,
+            error: None,
+            downloading: None,
+        });
+        self.start_remote_list();
+    }
+
+    pub fn browse_open(&mut self, entry: Entry) {
+        let Some(browse) = &self.remote.browse else {
+            return;
+        };
+        if browse.busy || browse.downloading.is_some() {
+            return;
+        }
+        if entry.folder {
+            if let Some(browse) = &mut self.remote.browse {
+                browse.levels.push(Folder {
+                    id: entry.id,
+                    name: entry.name,
+                });
+                browse.entries.clear();
+            }
+            self.start_remote_list();
+            return;
+        }
+        if !entry.is_epub() {
+            self.toast("Only EPUBs open in this reader.");
+            return;
+        }
+        self.start_remote_download(entry);
+    }
+
+    pub fn browse_up(&mut self) {
+        let Some(browse) = &mut self.remote.browse else {
+            return;
+        };
+        if browse.levels.len() <= 1 {
+            self.close_browse();
+            return;
+        }
+        browse.levels.pop();
+        browse.entries.clear();
+        self.start_remote_list();
+    }
+
+    pub fn browse_level(&mut self, index: usize) {
+        let Some(browse) = &mut self.remote.browse else {
+            return;
+        };
+        if index >= browse.levels.len() || index + 1 == browse.levels.len() {
+            return;
+        }
+        browse.levels.truncate(index + 1);
+        browse.entries.clear();
+        self.start_remote_list();
+    }
+
+    pub fn close_browse(&mut self) {
+        self.remote.browse = None;
+    }
+
+    pub fn retry_browse(&mut self) {
+        self.start_remote_list();
+    }
+
+    /// Fills the browser with sample rows for headless renders. No network.
+    pub fn preview_browse(&mut self) {
+        self.page = Page::Sources;
+        self.remote.browse = Some(Browse {
+            provider: Provider::Drive,
+            levels: vec![Folder {
+                id: "preview".into(),
+                name: "My Drive".into(),
+            }],
+            entries: vec![
+                Entry {
+                    id: "folders".into(),
+                    name: "Novels".into(),
+                    folder: true,
+                    size: None,
+                    modified: None,
+                    link: None,
+                },
+                Entry {
+                    id: "plays".into(),
+                    name: "Plays".into(),
+                    folder: true,
+                    size: None,
+                    modified: None,
+                    link: None,
+                },
+                Entry {
+                    id: "idiot".into(),
+                    name: "The Idiot.epub".into(),
+                    folder: false,
+                    size: Some(2_408_448),
+                    modified: Some("2 Jan 2026".into()),
+                    link: None,
+                },
+                Entry {
+                    id: "meditations".into(),
+                    name: "Meditations.epub".into(),
+                    folder: false,
+                    size: Some(1_048_576),
+                    modified: Some("28 Dec 2025".into()),
+                    link: None,
+                },
+                Entry {
+                    id: "night".into(),
+                    name: "Night Train.epub".into(),
+                    folder: false,
+                    size: Some(684_032),
+                    modified: Some("14 Nov 2025".into()),
+                    link: None,
+                },
+            ],
+            busy: false,
+            error: None,
+            downloading: None,
+        });
+    }
+
+    fn start_remote_list(&mut self) {
+        let Some(browse) = &mut self.remote.browse else {
+            return;
+        };
+        let Some(folder) = browse.folder().cloned() else {
+            return;
+        };
+        let provider = browse.provider;
+        let token = self.remote.tokens.get(&provider).cloned();
+        if provider.is_cloud() && token.is_none() {
+            browse.busy = false;
+            browse.error = Some(format!("Connect {} first.", provider.name()));
+            return;
+        }
+
+        browse.busy = true;
+        browse.error = None;
+        let config = self.remote_config();
+        self.jobs.remote_list.request(
+            (folder, config, provider, token),
+            |(folder, config, provider, token)| {
+                let wire = remote::Net::new();
+                let tokens = refresh_remote(&wire, provider, &config, token)?;
+                let access = tokens.as_ref().map(|tokens| tokens.access_token.as_str());
+                let listing = remote::list(&wire, provider, access, &config, &folder)
+                    .map_err(|error| error.to_string())?;
+                Ok(RemoteList { listing, tokens })
+            },
+        );
+    }
+
+    fn start_remote_download(&mut self, entry: Entry) {
+        let Some(browse) = &mut self.remote.browse else {
+            return;
+        };
+        let provider = browse.provider;
+        let token = self.remote.tokens.get(&provider).cloned();
+        if provider.is_cloud() && token.is_none() {
+            browse.error = Some(format!("Connect {} first.", provider.name()));
+            return;
+        }
+
+        browse.downloading = Some(entry.name.clone());
+        browse.error = None;
+        let root = self.root.clone();
+        let config = self.remote_config();
+        self.jobs.remote_get.request(
+            (root, config, provider, token, entry),
+            |(root, config, provider, token, entry)| {
+                let wire = remote::Net::new();
+                let tokens = refresh_remote(&wire, provider, &config, token)?;
+                let access = tokens.as_ref().map(|tokens| tokens.access_token.as_str());
+                let bytes = remote::download(&wire, provider, access, &config, &entry)
+                    .map_err(|error| error.to_string())?;
+                let mut store = Store::open(root).map_err(|error| error.to_string())?;
+                store.import_bytes(bytes).map_err(|error| error.to_string())
+            },
+        );
+    }
+
     pub fn local_covers_for(&self, id: &BookId) -> Option<&Image> {
         self.covers.get(id)
     }
@@ -907,6 +1327,27 @@ struct SyncResult {
     tokens: Tokens,
     volumes: Vec<Volume>,
     shelves: usize,
+}
+
+struct RemoteList {
+    listing: Listing,
+    tokens: Option<Tokens>,
+}
+
+fn refresh_remote(
+    wire: &remote::Net,
+    provider: Provider,
+    config: &RemoteConfig,
+    token: Option<Tokens>,
+) -> Result<Option<Tokens>, String> {
+    if provider == Provider::Server {
+        return Ok(None);
+    }
+
+    let tokens = token.ok_or_else(|| format!("Connect {} first.", provider.name()))?;
+    remote::fresh(wire, provider, config, tokens)
+        .map(Some)
+        .map_err(|error| error.to_string())
 }
 
 struct CoverRequest {
@@ -986,6 +1427,64 @@ pub fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
                 state.start_sync();
             }
             Err(error) => state.toast(error),
+        }
+    }
+
+    if let Some(result) = state.jobs.remote_signin.take() {
+        state.remote.signing_in = None;
+        changed = true;
+        match result {
+            Ok((provider, tokens)) => {
+                let _ = TokenVault::new(&state.root).save(provider, &tokens);
+                state.remote.tokens.insert(provider, tokens);
+                state.toast(format!("Connected {}.", provider.name()));
+                state.browse_source(provider);
+            }
+            Err(error) => state.toast(error),
+        }
+    }
+
+    if let Some(result) = state.jobs.remote_list.take() {
+        changed = true;
+        let provider = state.remote.browse.as_ref().map(|browse| browse.provider);
+        if let (Ok(list), Some(provider)) = (&result, provider)
+            && let Some(tokens) = &list.tokens
+        {
+            let _ = TokenVault::new(&state.root).save(provider, tokens);
+            state.remote.tokens.insert(provider, tokens.clone());
+        }
+        if let Some(browse) = &mut state.remote.browse {
+            browse.busy = false;
+            match result {
+                Ok(list) => {
+                    browse.entries = list.listing.entries;
+                    browse.error = None;
+                }
+                Err(error) => browse.error = Some(error),
+            }
+        }
+    }
+
+    if let Some(result) = state.jobs.remote_get.take() {
+        changed = true;
+        if let Some(browse) = &mut state.remote.browse {
+            browse.downloading = None;
+            if let Err(error) = &result {
+                browse.error = Some(error.clone());
+            }
+        }
+        match result {
+            Ok(imported) => {
+                state.reload();
+                state.detail = Some(imported.id);
+                state.covers.clear();
+                state.covers_ready.clear();
+                state.toast(match imported.added {
+                    true => "Added to your library.",
+                    false => "Already in your library.",
+                });
+            }
+            Err(error) => state.toast(format!("Download failed: {error}")),
         }
     }
 

@@ -20,6 +20,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     let page = match state.page {
         Page::Library => views::library::view(state, cx),
         Page::Search => views::search::view(state, cx),
+        Page::Sources => views::sources::view(state, cx),
         Page::Settings => views::settings::view(state, cx),
     };
 

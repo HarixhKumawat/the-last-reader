@@ -229,6 +229,134 @@ fn imports_html_from_a_local_server() {
 }
 
 #[test]
+fn sources_page_renders_and_saves_connector_settings() {
+    let (dir, mut state) = seeded();
+    state.remote_form.drive_id = rune::TextEdit::new("drive-id");
+    state.remote_form.drive_secret = rune::TextEdit::new("drive-secret");
+    state.remote_form.dropbox_key = rune::TextEdit::new("dropbox-key");
+    state.remote_form.server_url = rune::TextEdit::new("https://files.example/books/");
+    state.remote_form.server_user = rune::TextEdit::new("reader");
+    state.set_page(Page::Sources);
+
+    let mut rt = runtime(state);
+    assert!(rt.find("drive-id").is_some());
+    assert!(rt.find("server-url").is_some());
+    click(&mut rt, "sources-save");
+
+    let reopened = Store::open(dir.path()).unwrap();
+    let config = reopened.remote_config();
+    assert_eq!(config.drive.client_id, "drive-id");
+    assert_eq!(config.dropbox.client_id, "dropbox-key");
+    assert_eq!(config.server.username, "reader");
+    assert!(config.server.is_configured());
+}
+
+#[test]
+fn server_browser_lists_and_imports_an_epub() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let index = r#"<html><body><pre>
+        <a href="../">../</a>
+        <a href="demo.epub">demo.epub</a>
+        <a href="notes.pdf">notes.pdf</a>
+    </pre></body></html>"#;
+
+    let server = std::thread::spawn(move || {
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 2048];
+            let read = stream.read(&mut buffer).unwrap_or_default();
+            let request = String::from_utf8_lossy(&buffer[..read]);
+            let line = request.lines().next().unwrap_or_default();
+
+            let (status, content_type, body): (&str, &str, Vec<u8>) = match line {
+                line if line.starts_with("PROPFIND") => {
+                    ("405 Method Not Allowed", "text/plain", b"no dav".to_vec())
+                }
+                line if line.contains("demo.epub") => {
+                    ("200 OK", "application/epub+zip", demo::SAMPLE.to_vec())
+                }
+                _ => ("200 OK", "text/html", index.as_bytes().to_vec()),
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.write_all(&body).unwrap();
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let mut state = State::new(store);
+    state.remote_form.server_url = rune::TextEdit::new(format!("http://127.0.0.1:{port}/books/"));
+    state.browse_source(playbooks_core::remote::Provider::Server);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while state
+        .remote
+        .browse
+        .as_ref()
+        .is_some_and(|browse| browse.busy)
+    {
+        assert!(std::time::Instant::now() < deadline, "listing timed out");
+        let _ = crate::state::poll(&mut state, 0.0, &mut rune::Tx::default());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let browse = state.remote.browse.as_ref().expect("browser open");
+    assert_eq!(browse.entries.len(), 1);
+    assert_eq!(browse.entries[0].name, "demo.epub");
+
+    state.browse_open(browse.entries[0].clone());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while state.books().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "download timed out");
+        let _ = crate::state::poll(&mut state, 0.0, &mut rune::Tx::default());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    server.join().unwrap();
+
+    assert_eq!(state.books().len(), 1);
+    assert_eq!(state.books()[0].title, "The Lantern Keeper");
+    assert!(state.detail.is_some());
+    assert!(state.remote.browse.is_some(), "the browser stays open");
+}
+
+#[test]
+fn browse_preview_renders_rows_and_closes() {
+    let (_dir, mut state) = seeded();
+    state.preview_browse();
+    let mut rt = runtime(state);
+
+    assert!(rt.find("browse-scroll").is_some());
+    assert!(rt.find("remote-entry-0").is_some());
+    assert!(rt.find("crumb-0").is_some());
+    click(&mut rt, "browse-close");
+    assert!(rt.state.remote.browse.is_none());
+}
+
+#[test]
+fn escape_unwinds_the_reader_before_the_browser() {
+    let (_dir, mut state) = seeded();
+    let id = state.books()[0].id.clone();
+    state.preview_browse();
+    state.open_reader(id);
+
+    let mut tx = rune::Tx::default();
+    let escape = rune::KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    };
+    assert!(crate::on_key(&mut state, &escape, &mut tx));
+    assert!(state.reader.is_none());
+    assert!(state.remote.browse.is_some());
+
+    assert!(crate::on_key(&mut state, &escape, &mut tx));
+    assert!(state.remote.browse.is_none());
+}
+
+#[test]
 fn text_size_changes_persist_to_disk() {
     let (dir, mut state) = seeded();
     let before = state.prefs().font_size;

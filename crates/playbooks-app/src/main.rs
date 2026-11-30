@@ -76,6 +76,10 @@ fn on_key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 state.close_reader();
                 return true;
             }
+            if state.remote.browse.is_some() {
+                state.close_browse();
+                return true;
+            }
             if state.page != state::Page::Library {
                 state.set_page(state::Page::Library);
                 return true;
@@ -136,6 +140,14 @@ fn scene_settings(state: &mut State) {
     state.set_page(state::Page::Settings);
 }
 
+fn scene_sources(state: &mut State) {
+    state.set_page(state::Page::Sources);
+}
+
+fn scene_browse(state: &mut State) {
+    state.preview_browse();
+}
+
 fn scene_prefs(state: &mut State) {
     scene_reader(state);
     if let Some(reader) = &mut state.reader {
@@ -177,6 +189,8 @@ fn main() {
             ("detail", scene_detail),
             ("search", scene_search),
             ("settings", scene_settings),
+            ("sources", scene_sources),
+            ("browse", scene_browse),
             ("prefs", scene_prefs),
             ("toc", scene_toc),
             ("illustration", scene_illustration),

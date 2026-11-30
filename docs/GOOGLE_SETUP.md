@@ -71,3 +71,6 @@ The redirect page says "Signed in". Tokens land in `tokens.json` with mode `0600
 
 No scope exposes Play Books purchases, reading position, highlights or notes. Google does not
 publish those.
+
+Drive is a separate connector with its own `drive.readonly` token. It can reuse the same Cloud
+project and OAuth client; see [CONNECTORS.md](CONNECTORS.md).

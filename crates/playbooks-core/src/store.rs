@@ -21,6 +21,7 @@ use crate::model::{
     Book, BookId, BookSource, GoogleConfig, LIBRARY_VERSION, Library, Location, Progress,
     ReaderPrefs, now_secs,
 };
+use crate::remote::RemoteConfig;
 
 pub const LIBRARY_FILE: &str = "library.json";
 pub const BOOKS_DIR: &str = "books";
@@ -114,6 +115,10 @@ impl Store {
         &self.library.google
     }
 
+    pub fn remote_config(&self) -> &RemoteConfig {
+        &self.library.remote
+    }
+
     pub fn set_prefs(&mut self, prefs: ReaderPrefs) -> Result<()> {
         self.library.prefs = prefs;
         self.save()
@@ -121,6 +126,11 @@ impl Store {
 
     pub fn set_google_config(&mut self, config: GoogleConfig) -> Result<()> {
         self.library.google = config;
+        self.save()
+    }
+
+    pub fn set_remote_config(&mut self, config: RemoteConfig) -> Result<()> {
+        self.library.remote = config;
         self.save()
     }
 
