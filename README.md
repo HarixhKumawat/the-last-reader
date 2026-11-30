@@ -97,9 +97,9 @@ DESIGN_APP.md           palette, type, layout, interaction
 ## Platforms
 
 macOS (Apple Silicon and Intel), Windows x64 and Linux x64 are the desktop targets.
-Release binaries for both Mac architectures and Windows x64 (GNU) were built here. Linux uses
-Docker or the native CI runner, which also builds Windows MSVC. `.github/workflows/build.yml` runs
-tests and release builds on all three native systems.
+`.github/workflows/build.yml` runs tests on all three. Tagging `v*` triggers
+`.github/workflows/release.yml`, which publishes macOS arm64/Intel, Windows x64 and Linux x64
+archives on a GitHub Release.
 
 iOS and web are not targets: the app uses ordinary filesystem paths, native file dialogs and blocking
 HTTP, which those sandboxes do not provide as-is. Build commands and artifact paths:

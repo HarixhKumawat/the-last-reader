@@ -1,55 +1,54 @@
-# Builds
+# Builds and releases
 
-## Targets
+Releases are built by GitHub Actions on native runners. No cross-compilers.
 
-| Device | Target | Status |
+| Artifact | Runner | Target |
 | --- | --- | --- |
-| macOS Apple Silicon | `aarch64-apple-darwin` | built and rendered here |
-| macOS Intel | `x86_64-apple-darwin` | built here |
-| Windows x64 | `x86_64-pc-windows-gnu` | built here with mingw-w64 |
-| Windows x64 (MSVC) | `x86_64-pc-windows-msvc` | CI |
-| Linux x64 | `x86_64-unknown-linux-gnu` | Docker / CI |
-| iOS, Android, web | — | not supported (filesystem, dialogs, blocking HTTP) |
+| `playbooks-<tag>-macos-arm64.tar.gz` | `macos-14` | `aarch64-apple-darwin` |
+| `playbooks-<tag>-macos-intel.tar.gz` | `macos-14` | `x86_64-apple-darwin` |
+| `playbooks-<tag>-windows-x64.zip` | `windows-latest` | `x86_64-pc-windows-msvc` |
+| `playbooks-<tag>-linux-x64.tar.gz` | `ubuntu-24.04` | `x86_64-unknown-linux-gnu` |
 
-Rust 1.99.1 is pinned. Rune is pinned by git revision; do not mix revisions.
-
-## macOS
+## Release
 
 ```sh
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-cargo build --release --target aarch64-apple-darwin
-cargo build --release --target x86_64-apple-darwin
+git tag v0.1.0
+git push origin v0.1.0
 ```
 
-Outputs land in `target/<target>/release/playbooks`.
+`.github/workflows/release.yml` builds all four artifacts and publishes a GitHub Release with
+generated notes. Pushing a branch runs `.github/workflows/build.yml` for tests and a release build,
+but does not publish.
 
-## Windows (GNU cross-build from macOS)
+## Local development
+
+Rust 1.99.1 is pinned. The normal build is:
 
 ```sh
-brew install mingw-w64
-rustup target add x86_64-pc-windows-gnu
-export PATH="/opt/homebrew/opt/mingw-w64/bin:$PATH"
-export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
-cargo build --release --locked -p playbooks --target x86_64-pc-windows-gnu
+cargo build --release -p playbooks
+cargo run -p playbooks
+cargo test
 ```
 
-The MSVC build is what CI produces. The GNU build proves the code and dependencies compile for
-Windows; test the resulting `.exe` on a Windows machine before shipping it.
+macOS arm64, macOS Intel and Windows GNU builds were verified on the development host during
+development. They are not the release artifacts; releases come from the workflow above.
 
-## Linux (Docker from macOS)
+## Linux runtime
+
+A Linux binary links XKB dynamically and uses the usual desktop stack. Minimal packages:
 
 ```sh
-docker run --rm -v "$PWD":/src -w /src rust:1.99.1-bookworm bash -lc '
-  apt-get update &&
-  apt-get install -y libxkbcommon-dev libwayland-dev libx11-xcb-dev libdbus-1-dev \
-    libfontconfig1-dev libssl-dev libasound2-dev libudev-dev pkg-config &&
-  cargo build --release --locked -p playbooks --target-dir target/linux'
+libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libx11-6 libx11-xcb1
+libxcursor1 libxrandr2 libxi6 libxinerama1 libxcb1 libxcb-render0
+libxcb-shape0 libxcb-xfixes0 libxcb-xkb1 libdbus-1-3 libfontconfig1
+libasound2 libudev1 libvulkan1 libgl1 libegl1
 ```
 
-Output: `target/linux/release/playbooks`.
+## Supported devices
 
-## CI
+- macOS Apple Silicon and Intel
+- Windows x64
+- Linux x64
 
-`.github/workflows/build.yml` runs the same tests and a release build on `macos-14`,
-`windows-latest` and `ubuntu-24.04`, and uploads each artifact. Linux jobs install the windowing,
-D-Bus, font and audio headers Rune needs.
+iOS, Android and web are not targets: the app uses ordinary filesystem paths, native file dialogs
+and blocking HTTP, which those sandboxes do not provide as-is.

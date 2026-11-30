@@ -1,0 +1,83 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            name: macos
+          - os: windows-latest
+            name: windows
+          - os: ubuntu-24.04
+            name: linux
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-xcb-dev \
+            libdbus-1-dev libfontconfig1-dev libasound2-dev libudev-dev pkg-config
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
+      - name: Build macOS
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --release --locked -p playbooks --target aarch64-apple-darwin
+          cargo build --release --locked -p playbooks --target x86_64-apple-darwin
+          mkdir -p dist
+          tar -czf "dist/playbooks-${GITHUB_REF_NAME}-macos-arm64.tar.gz" -C target/aarch64-apple-darwin/release playbooks
+          tar -czf "dist/playbooks-${GITHUB_REF_NAME}-macos-intel.tar.gz" -C target/x86_64-apple-darwin/release playbooks
+      - name: Build Linux
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release --locked -p playbooks
+          mkdir -p dist
+          tar -czf "dist/playbooks-${GITHUB_REF_NAME}-linux-x64.tar.gz" -C target/release playbooks
+      - name: Build Windows
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --release --locked -p playbooks
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path target/release/playbooks.exe -DestinationPath "dist/playbooks-$env:GITHUB_REF_NAME-windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: playbooks-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: publish release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
