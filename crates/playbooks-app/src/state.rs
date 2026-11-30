@@ -1,0 +1,1080 @@
+//! App state, background jobs and the poll loop that folds job results into the library.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use rune::{Image, ImageCache, Latest, Live, TextEdit, Tx, Waker};
+
+use playbooks_core::auth::{self, Tokens};
+use playbooks_core::books_api::{self, Http, Net, Shelf, Volume};
+use playbooks_core::epub::{Block, ChapterInfo, Epub};
+use playbooks_core::model::{Book, BookId, GoogleConfig, Location, ReaderPrefs};
+use playbooks_core::store::Store;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SaveMode {
+    Auto,
+    Force,
+}
+
+pub const AUTOSAVE_SECS: f64 = 2.5;
+pub const TOAST_SECS: f64 = 3.6;
+pub const COVER_SCALE: f32 = 2.0;
+pub const READER_IMAGE_WIDTH: f32 = 680.0;
+const CACHE_DIR: &str = "cache";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Page {
+    #[default]
+    Library,
+    Search,
+    Settings,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Filter {
+    #[default]
+    All,
+    Reading,
+    Finished,
+    Downloads,
+}
+
+impl Filter {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Reading => "Reading",
+            Self::Finished => "Finished",
+            Self::Downloads => "Downloaded",
+        }
+    }
+}
+
+/// A running EPUB. The package stays in memory so chapter turns are instant.
+pub struct Reader {
+    pub book: BookId,
+    pub title: String,
+    pub epub: Epub,
+    pub chapters: Vec<ChapterInfo>,
+    pub index: usize,
+    pub blocks: Vec<Block>,
+    /// Scroll offset and maximum, written by the viewport handler.
+    pub scroll: Live<[f32; 2]>,
+    /// Fraction to restore after the new chapter lays out.
+    pub pending: Option<f32>,
+    pub images: HashMap<String, Image>,
+    pub toc_open: bool,
+    pub prefs_open: bool,
+    pub saved_at: f64,
+}
+
+impl Reader {
+    pub fn chapter_title(&self) -> &str {
+        self.chapters
+            .get(self.index)
+            .map(|chapter| chapter.title.as_str())
+            .unwrap_or("Chapter")
+    }
+
+    /// 0–1 through this chapter, from the last scroll report.
+    pub fn fraction(&self) -> f32 {
+        let [offset, max] = self.scroll.get();
+        if max <= 0.5 {
+            return self.pending.unwrap_or(0.0);
+        }
+        (offset / max).clamp(0.0, 1.0)
+    }
+}
+
+pub struct SettingsForm {
+    pub client_id: TextEdit,
+    pub client_secret: TextEdit,
+    pub api_key: TextEdit,
+    pub port: TextEdit,
+}
+
+impl SettingsForm {
+    fn from_config(config: &GoogleConfig) -> Self {
+        Self {
+            client_id: TextEdit::new(config.client_id.clone()),
+            client_secret: TextEdit::new(config.client_secret.clone()),
+            api_key: TextEdit::new(config.api_key.clone()),
+            port: TextEdit::new(config.port.to_string()),
+        }
+    }
+
+    pub fn config(&self) -> GoogleConfig {
+        GoogleConfig {
+            client_id: self.client_id.text.trim().to_string(),
+            client_secret: self.client_secret.text.trim().to_string(),
+            api_key: self.api_key.text.trim().to_string(),
+            port: self
+                .port
+                .text
+                .trim()
+                .parse()
+                .unwrap_or(playbooks_core::model::DEFAULT_PORT),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct GoogleState {
+    pub tokens: Option<Tokens>,
+    pub shelves: Vec<Shelf>,
+    pub last_sync: Option<String>,
+}
+
+#[derive(Default)]
+struct Jobs {
+    import: Latest<Result<BookId, String>>,
+    search: Latest<Result<Vec<Volume>, String>>,
+    sync: Latest<Result<SyncResult, String>>,
+    signin: Latest<Result<Tokens, String>>,
+    download: Latest<Result<Vec<u8>, String>>,
+    covers: Latest<Vec<CoverImage>>,
+}
+
+pub struct State {
+    pub root: PathBuf,
+    pub store: Option<Store>,
+    pub fatal: Option<String>,
+
+    pub page: Page,
+    pub filter: Filter,
+    pub filter_text: TextEdit,
+    pub search_text: TextEdit,
+    pub detail: Option<BookId>,
+    pub confirm_remove: Option<BookId>,
+    pub reader: Option<Reader>,
+
+    pub settings: SettingsForm,
+    pub google: GoogleState,
+
+    pub catalog: Vec<Volume>,
+    pub search_busy: bool,
+    pub search_error: Option<String>,
+
+    pub cache: Option<ImageCache>,
+    pub covers: HashMap<BookId, Image>,
+    pub covers_ready: HashSet<BookId>,
+    reader_ready: usize,
+
+    pub toast: Option<(String, f64)>,
+    pub import_busy: bool,
+    pub sync_busy: bool,
+    pub signin_busy: bool,
+    pub download_busy: bool,
+    pub downloading: Option<String>,
+    pending_download: Option<BookId>,
+
+    pub now: f64,
+    jobs: Jobs,
+}
+
+impl State {
+    pub fn bootstrap() -> Self {
+        let root = std::env::var_os("PLAYBOOKS_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(Store::default_root);
+        let opened = match std::env::var_os("PLAYBOOKS_DEMO") {
+            Some(_) => crate::demo::seed(&root),
+            None => Store::open(&root),
+        };
+        match opened {
+            Ok(store) => Self::new(store),
+            Err(error) => {
+                let mut state = Self::blank(root);
+                state.fatal = Some(error.to_string());
+                state
+            }
+        }
+    }
+
+    fn blank(root: PathBuf) -> Self {
+        let config = GoogleConfig::default();
+        let tokens = auth::TokenStore::new(&root).load();
+        Self {
+            root,
+            store: None,
+            fatal: None,
+            page: Page::Library,
+            filter: Filter::All,
+            filter_text: TextEdit::new(""),
+            search_text: TextEdit::new(""),
+            detail: None,
+            confirm_remove: None,
+            reader: None,
+            settings: SettingsForm::from_config(&config),
+            google: GoogleState {
+                tokens,
+                ..GoogleState::default()
+            },
+            catalog: Vec::new(),
+            search_busy: false,
+            search_error: None,
+            cache: None,
+            covers: HashMap::new(),
+            covers_ready: HashSet::new(),
+            reader_ready: 0,
+            toast: None,
+            import_busy: false,
+            sync_busy: false,
+            signin_busy: false,
+            download_busy: false,
+            downloading: None,
+            pending_download: None,
+            now: 0.0,
+            jobs: Jobs::default(),
+        }
+    }
+
+    pub fn new(store: Store) -> Self {
+        let root = store.root().to_path_buf();
+        let config = store.google_config().clone();
+        let mut state = Self::blank(root);
+        state.store = Some(store);
+        state.settings = SettingsForm::from_config(&config);
+        state
+    }
+
+    pub fn setup(&mut self, waker: Waker) {
+        self.jobs.import.set_waker(waker.clone());
+        self.jobs.search.set_waker(waker.clone());
+        self.jobs.sync.set_waker(waker.clone());
+        self.jobs.signin.set_waker(waker.clone());
+        self.jobs.download.set_waker(waker.clone());
+        self.jobs.covers.set_waker(waker.clone());
+        self.cache = Some(ImageCache::new(waker));
+    }
+
+    pub fn books(&self) -> &[Book] {
+        self.store
+            .as_ref()
+            .map(|store| store.books())
+            .unwrap_or(&[])
+    }
+
+    pub fn prefs(&self) -> ReaderPrefs {
+        self.store
+            .as_ref()
+            .map(|store| store.prefs().clone())
+            .unwrap_or_default()
+    }
+
+    pub fn book(&self, id: &BookId) -> Option<&Book> {
+        self.store.as_ref()?.book(id)
+    }
+
+    pub fn finished_count(&self) -> usize {
+        self.store
+            .as_ref()
+            .map(|store| store.library().finished_count())
+            .unwrap_or(0)
+    }
+
+    pub fn has_api_key(&self) -> bool {
+        self.store
+            .as_ref()
+            .is_some_and(|store| !store.google_config().api_key.trim().is_empty())
+    }
+
+    pub fn progress(&self, id: &BookId) -> playbooks_core::model::Progress {
+        self.store
+            .as_ref()
+            .map(|store| store.progress(id))
+            .unwrap_or_default()
+    }
+
+    /// Books matching the header filter and its typed text, newest first.
+    pub fn visible_books(&self) -> Vec<&Book> {
+        let needle = self.filter_text.text.trim().to_lowercase();
+        let mut books: Vec<&Book> = self
+            .books()
+            .iter()
+            .filter(|book| match self.filter {
+                Filter::All => true,
+                Filter::Reading => {
+                    let progress = self.progress(&book.id);
+                    progress.percent > 0.0 && !progress.finished
+                }
+                Filter::Finished => self.progress(&book.id).finished,
+                Filter::Downloads => book.is_downloaded(),
+            })
+            .filter(|book| {
+                needle.is_empty()
+                    || book.title.to_lowercase().contains(&needle)
+                    || book
+                        .authors
+                        .iter()
+                        .any(|author| author.to_lowercase().contains(&needle))
+            })
+            .collect();
+        books.sort_by_key(|book| std::cmp::Reverse(book.opened_at.unwrap_or(book.added_at)));
+        books
+    }
+
+    pub fn continue_reading(&self) -> Option<Book> {
+        self.store.as_ref()?.library().continue_reading().cloned()
+    }
+
+    pub fn toast(&mut self, message: impl Into<String>) {
+        self.toast = Some((message.into(), self.now + TOAST_SECS));
+    }
+
+    pub fn retry(&mut self) {
+        self.fatal = None;
+        match Store::open(&self.root) {
+            Ok(store) => self.store = Some(store),
+            Err(error) => self.fatal = Some(error.to_string()),
+        }
+    }
+
+    pub fn reload(&mut self) {
+        match Store::open(&self.root) {
+            Ok(store) => self.store = Some(store),
+            Err(error) => {
+                self.fatal = Some(error.to_string());
+                self.store = None;
+            }
+        }
+    }
+
+    /// All book covers become image handles; decoding runs off thread.
+    fn load_covers(&mut self) -> bool {
+        let Some(cache) = &self.cache else {
+            return false;
+        };
+        let Some(store) = &self.store else {
+            return false;
+        };
+        let missing: Vec<(BookId, PathBuf)> = store
+            .books()
+            .iter()
+            .filter(|book| !self.covers.contains_key(&book.id))
+            .filter_map(|book| store.cover_path(book).map(|path| (book.id.clone(), path)))
+            .filter(|(_, path)| path.exists())
+            .collect();
+
+        for (id, path) in missing {
+            let image = cache.file(path, theme::COVER_W, COVER_SCALE);
+            self.covers.insert(id, image);
+        }
+
+        let mut changed = false;
+        for (id, image) in &self.covers {
+            if image.size().is_some() && self.covers_ready.insert(id.clone()) {
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Chapter images are extracted on first sight; the cache deduplicates by content.
+    fn load_reader_images(&mut self) -> bool {
+        let Some(cache) = &self.cache else {
+            return false;
+        };
+        let Some(reader) = &mut self.reader else {
+            return false;
+        };
+
+        let wanted: Vec<String> = reader
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Image { href, .. } if !reader.images.contains_key(href) => {
+                    Some(href.clone())
+                }
+                _ => None,
+            })
+            .collect();
+
+        for href in wanted {
+            let Ok(bytes) = reader.epub.resource(&href) else {
+                continue;
+            };
+            let Some(path) = cache_path(&self.root, &reader.book, &href) else {
+                continue;
+            };
+            let image = match std::fs::write(&path, bytes) {
+                Ok(()) => cache.file(&path, READER_IMAGE_WIDTH, COVER_SCALE),
+                Err(_) => continue,
+            };
+            reader.images.insert(href, image);
+        }
+
+        let ready = reader
+            .images
+            .values()
+            .filter(|image| image.size().is_some())
+            .count();
+        if ready != self.reader_ready {
+            self.reader_ready = ready;
+            return true;
+        }
+        false
+    }
+
+    // --- Library actions -----------------------------------------------------
+
+    pub fn set_filter(&mut self, filter: Filter) {
+        self.filter = filter;
+    }
+
+    pub fn open_detail(&mut self, id: BookId) {
+        self.detail = Some(id);
+    }
+
+    pub fn close_detail(&mut self) {
+        self.detail = None;
+    }
+
+    pub fn open_reader(&mut self, id: BookId) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        let Some(book) = store.book(&id).cloned() else {
+            return;
+        };
+        if book.drm {
+            self.toast("This copy is DRM-locked. Open it in Play Books.");
+            return;
+        }
+        let Some(path) = store.file_path(&book) else {
+            self.toast("Download or import this book first.");
+            return;
+        };
+
+        let epub = match Epub::open(&path) {
+            Ok(epub) => epub,
+            Err(error) => {
+                self.toast(format!("Could not open book: {error}"));
+                return;
+            }
+        };
+        let chapters = epub.chapters();
+        if chapters.is_empty() {
+            self.toast("This book has no readable chapters.");
+            return;
+        }
+
+        let progress = store.progress(&id);
+        let index = progress.location.chapter.min(chapters.len() - 1);
+        let blocks = match epub.chapter(index) {
+            Ok(chapter) => chapter.blocks,
+            Err(error) => {
+                self.toast(format!("Could not read chapter: {error}"));
+                return;
+            }
+        };
+
+        let _ = self.store.as_mut().map(|store| store.mark_opened(&id));
+        self.reader_ready = 0;
+        self.reader = Some(Reader {
+            book: id,
+            title: book.title,
+            epub,
+            chapters,
+            index,
+            blocks,
+            scroll: Live::new([0.0, 0.0]),
+            pending: Some(progress.location.fraction),
+            images: HashMap::new(),
+            toc_open: false,
+            prefs_open: false,
+            saved_at: self.now,
+        });
+        self.detail = None;
+        self.page = Page::Library;
+    }
+
+    pub fn close_reader(&mut self) {
+        self.save_reader(SaveMode::Force);
+        self.reader = None;
+    }
+
+    /// Persists the reader position. Returns true when a write happened.
+    pub fn save_reader(&mut self, mode: SaveMode) -> bool {
+        let now = self.now;
+        let (Some(store), Some(reader)) = (&mut self.store, &mut self.reader) else {
+            return false;
+        };
+        if mode == SaveMode::Auto && (now - reader.saved_at) < AUTOSAVE_SECS {
+            return false;
+        }
+
+        let fraction = reader.fraction();
+        let percent = percent_through(reader.index, fraction, reader.chapters.len());
+        let location = Location {
+            chapter: reader.index,
+            fraction,
+        };
+        reader.saved_at = now;
+        let _ = store.save_progress(&reader.book, location, percent);
+        true
+    }
+
+    pub fn reader_next(&mut self) {
+        let Some(reader) = &self.reader else {
+            return;
+        };
+        let next = reader.index + 1;
+        let last = reader.chapters.len();
+        if next >= last {
+            if let Some(reader) = &mut self.reader {
+                reader.index = last.saturating_sub(1);
+            }
+            self.finish_book();
+            return;
+        }
+        self.reader_goto(next);
+    }
+
+    pub fn reader_prev(&mut self) {
+        let Some(reader) = &self.reader else {
+            return;
+        };
+        if reader.index == 0 {
+            return;
+        }
+        self.reader_goto(reader.index - 1);
+    }
+
+    pub fn reader_goto(&mut self, index: usize) {
+        self.save_reader(SaveMode::Force);
+        let Some(reader) = &mut self.reader else {
+            return;
+        };
+        if index >= reader.chapters.len() {
+            return;
+        }
+        let blocks = match reader.epub.chapter(index) {
+            Ok(chapter) => chapter.blocks,
+            Err(error) => {
+                let message = format!("Could not read chapter: {error}");
+                self.toast(message);
+                return;
+            }
+        };
+        reader.index = index;
+        reader.blocks = blocks;
+        reader.images.clear();
+        reader.pending = Some(0.0);
+        reader.scroll.set([0.0, 0.0]);
+        reader.toc_open = false;
+        self.reader_ready = 0;
+
+        let percent = percent_through(index, 0.0, reader.chapters.len());
+        let book = reader.book.clone();
+        if let Some(store) = &mut self.store {
+            let _ = store.save_progress(
+                &book,
+                Location {
+                    chapter: index,
+                    fraction: 0.0,
+                },
+                percent,
+            );
+        }
+    }
+
+    fn finish_book(&mut self) {
+        let Some(reader) = &self.reader else {
+            return;
+        };
+        let (book, chapter) = (reader.book.clone(), reader.index);
+        if let Some(store) = &mut self.store {
+            let _ = store.save_progress(
+                &book,
+                Location {
+                    chapter,
+                    fraction: 1.0,
+                },
+                100.0,
+            );
+        }
+        self.toast("Finished. Nicely read.");
+    }
+
+    pub fn reader_percent(&self) -> f32 {
+        let Some(reader) = &self.reader else {
+            return 0.0;
+        };
+        if self.progress(&reader.book).finished {
+            return 100.0;
+        }
+        percent_through(reader.index, reader.fraction(), reader.chapters.len())
+    }
+
+    pub fn jump_to_chapter(&mut self, index: usize) {
+        self.reader_goto(index);
+    }
+
+    pub fn set_font_size(&mut self, delta: f32) {
+        let mut prefs = self.prefs();
+        prefs.font_size = (prefs.font_size + delta).clamp(
+            playbooks_core::model::MIN_FONT_SIZE,
+            playbooks_core::model::MAX_FONT_SIZE,
+        );
+        self.save_prefs(prefs);
+    }
+
+    pub fn set_reading_theme(&mut self, theme: playbooks_core::model::ReaderTheme) {
+        let mut prefs = self.prefs();
+        prefs.theme = theme;
+        self.save_prefs(prefs);
+    }
+
+    pub fn set_line_height(&mut self, line_height: f32) {
+        let mut prefs = self.prefs();
+        prefs.line_height = line_height;
+        self.save_prefs(prefs);
+    }
+
+    fn save_prefs(&mut self, prefs: ReaderPrefs) {
+        if let Some(store) = &mut self.store {
+            let _ = store.set_prefs(prefs);
+        }
+    }
+
+    pub fn ask_remove(&mut self, id: BookId) {
+        self.confirm_remove = Some(id);
+    }
+
+    pub fn cancel_remove(&mut self) {
+        self.confirm_remove = None;
+    }
+
+    pub fn remove_book(&mut self, id: BookId) {
+        if let Some(store) = &mut self.store {
+            let _ = store.remove(&id);
+        }
+        self.covers.remove(&id);
+        self.covers_ready.remove(&id);
+        self.detail = None;
+        self.confirm_remove = None;
+        self.toast("Removed from library.");
+    }
+
+    // --- Import, search, Google ---------------------------------------------
+
+    pub fn import_path(&mut self, path: PathBuf) {
+        self.start_import(ImportInput::Path(path));
+    }
+
+    pub fn import_sample(&mut self) {
+        self.start_import(ImportInput::Bytes(crate::demo::SAMPLE.to_vec()));
+    }
+
+    fn start_import(&mut self, input: ImportInput) {
+        self.import_busy = true;
+        let root = self.root.clone();
+        self.jobs.import.request((root, input), |(root, input)| {
+            let mut store = Store::open(root).map_err(|error| error.to_string())?;
+            let imported = match input {
+                ImportInput::Path(path) => store.import_epub(path),
+                ImportInput::Bytes(bytes) => store.import_bytes(bytes),
+            };
+            imported
+                .map(|imported| imported.id)
+                .map_err(|error| error.to_string())
+        });
+    }
+
+    pub fn search_google(&mut self) {
+        let query = self.search_text.text.trim().to_string();
+        if query.is_empty() {
+            return;
+        }
+
+        let api_key = self
+            .store
+            .as_ref()
+            .map(|store| store.google_config().api_key.clone())
+            .unwrap_or_default();
+        self.search_busy = true;
+        self.search_error = None;
+        self.jobs
+            .search
+            .request((api_key, query), |(api_key, query)| {
+                books_api::Client::new(Net::new(), api_key)
+                    .search(&query)
+                    .map_err(|error| error.to_string())
+            });
+    }
+
+    pub fn add_catalog(&mut self, volume: &Volume) {
+        let Some(store) = &mut self.store else {
+            return;
+        };
+        let added = store.upsert_catalog(&volume.id, volume.draft());
+        match added {
+            Ok(id) => {
+                self.toast("Added to library.");
+                self.start_cover(id, volume.thumbnail.clone());
+            }
+            Err(error) => self.toast(format!("Could not add book: {error}")),
+        }
+    }
+
+    pub fn download_catalog(&mut self, volume: &Volume) {
+        let Some(url) = volume.epub_download.clone() else {
+            self.toast("Google offers no readable EPUB for this title.");
+            return;
+        };
+        let Some(store) = &mut self.store else {
+            return;
+        };
+        let id = match store.upsert_catalog(&volume.id, volume.draft()) {
+            Ok(id) => id,
+            Err(error) => {
+                self.toast(format!("Could not add book: {error}"));
+                return;
+            }
+        };
+
+        self.start_cover(id.clone(), volume.thumbnail.clone());
+        self.download_busy = true;
+        self.downloading = Some(volume.id.clone());
+        self.pending_download = Some(id);
+        self.jobs.download.request(url, |url| {
+            books_api::Client::new(Net::new(), "")
+                .download(&url)
+                .map_err(|error| error.to_string())
+        });
+    }
+
+    fn start_cover(&mut self, id: BookId, url: Option<String>) {
+        let Some(url) = url else {
+            return;
+        };
+        self.jobs
+            .covers
+            .request(vec![CoverRequest { id, url }], fetch_covers);
+    }
+
+    pub fn save_settings(&mut self) {
+        let config = self.settings.config();
+        if let Some(store) = &mut self.store {
+            let _ = store.set_google_config(config);
+        }
+        self.toast("Settings saved.");
+    }
+
+    pub fn sign_in(&mut self) {
+        let config = self.settings.config();
+        if !config.is_configured() {
+            self.toast("Add your Google client id and secret first.");
+            return;
+        }
+        if let Some(store) = &mut self.store {
+            let _ = store.set_google_config(config.clone());
+        }
+        self.signin_busy = true;
+        self.jobs.signin.request(config, |config| {
+            let (login, code) = auth::sign_in(&config).map_err(|error| error.to_string())?;
+            let net = Net::new();
+            auth::exchange(&net, &config, &login, &code).map_err(|error| error.to_string())
+        });
+    }
+
+    pub fn sign_out(&mut self) {
+        let _ = auth::TokenStore::new(&self.root).clear();
+        self.google.tokens = None;
+        self.google.shelves.clear();
+        self.toast("Disconnected from Google.");
+    }
+
+    pub fn start_sync(&mut self) {
+        let Some(tokens) = self.google.tokens.clone() else {
+            self.toast("Connect Google first.");
+            self.page = Page::Settings;
+            return;
+        };
+        let config = self.settings.config();
+        let api_key = config.api_key.clone();
+        self.sync_busy = true;
+        self.jobs
+            .sync
+            .request((config, tokens, api_key), |(config, tokens, api_key)| {
+                sync_library(&config, tokens, &api_key)
+            });
+    }
+
+    pub fn local_covers_for(&self, id: &BookId) -> Option<&Image> {
+        self.covers.get(id)
+    }
+
+    pub fn has_google(&self, volume_id: &str) -> bool {
+        self.books()
+            .iter()
+            .any(|book| book.google_id.as_deref() == Some(volume_id))
+    }
+
+    pub fn set_page(&mut self, page: Page) {
+        self.page = page;
+    }
+}
+
+/// Whole-book percent for a chapter and fraction.
+pub fn percent_through(chapter: usize, fraction: f32, total: usize) -> f32 {
+    if total == 0 {
+        return 0.0;
+    }
+    if chapter + 1 == total && fraction >= 0.985 {
+        return 100.0;
+    }
+    ((chapter as f32 + fraction.clamp(0.0, 1.0)) / total as f32 * 100.0).clamp(0.0, 99.0)
+}
+
+// --- Background work --------------------------------------------------------
+
+struct SyncResult {
+    tokens: Tokens,
+    volumes: Vec<Volume>,
+    shelves: usize,
+}
+
+struct CoverRequest {
+    id: BookId,
+    url: String,
+}
+
+struct CoverImage {
+    id: BookId,
+    bytes: Vec<u8>,
+}
+
+enum ImportInput {
+    Path(PathBuf),
+    Bytes(Vec<u8>),
+}
+
+fn sync_library(
+    config: &GoogleConfig,
+    tokens: Tokens,
+    api_key: &str,
+) -> Result<SyncResult, String> {
+    let net = Net::new();
+    let tokens = if tokens.is_valid(playbooks_core::model::now_secs()) {
+        tokens
+    } else if tokens.can_refresh() {
+        auth::refresh(&net, config, &tokens).map_err(|error| error.to_string())?
+    } else {
+        return Err("Google session expired. Sign in again.".into());
+    };
+
+    let client = books_api::Client::new(net, api_key);
+    let fetched = client
+        .library(&tokens.access_token)
+        .map_err(|error| error.to_string())?;
+    if fetched.shelves.is_empty() {
+        return Err("Google returned no shelves. Check the books scope and API key.".into());
+    }
+
+    Ok(SyncResult {
+        tokens,
+        volumes: fetched.volumes,
+        shelves: fetched.shelves.len(),
+    })
+}
+
+fn fetch_covers(requests: Vec<CoverRequest>) -> Vec<CoverImage> {
+    const MAX_COVERS: usize = 60;
+    let net = Net::new();
+    requests
+        .into_iter()
+        .take(MAX_COVERS)
+        .filter_map(|request| {
+            let bytes = net.get(&request.url, None).ok()?;
+            (bytes.len() > 512).then_some(CoverImage {
+                id: request.id,
+                bytes,
+            })
+        })
+        .collect()
+}
+
+/// Folds finished jobs into state. Runs before input routing each frame.
+pub fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
+    state.now = now;
+    let mut changed = false;
+
+    if let Some(result) = state.jobs.signin.take() {
+        state.signin_busy = false;
+        changed = true;
+        match result {
+            Ok(tokens) => {
+                let _ = auth::TokenStore::new(&state.root).save(&tokens);
+                state.google.tokens = Some(tokens);
+                state.toast("Connected to Google.");
+                state.start_sync();
+            }
+            Err(error) => state.toast(error),
+        }
+    }
+
+    if let Some(result) = state.jobs.search.take() {
+        state.search_busy = false;
+        changed = true;
+        match result {
+            Ok(volumes) => {
+                state.catalog = volumes;
+                state.search_error = None;
+            }
+            Err(error) => {
+                state.search_error = Some(error.clone());
+                state.toast(error);
+            }
+        }
+    }
+
+    if let Some(result) = state.jobs.sync.take() {
+        state.sync_busy = false;
+        changed = true;
+        match result {
+            Ok(sync) => {
+                let _ = auth::TokenStore::new(&state.root).save(&sync.tokens);
+                state.google.tokens = Some(sync.tokens);
+                state.google.shelves = Vec::new();
+                state.google.last_sync = Some(format!("{} shelves", sync.shelves));
+
+                let mut covers = Vec::new();
+                let mut added = 0;
+                if let Some(store) = &mut state.store {
+                    for volume in &sync.volumes {
+                        let Ok(id) = store.upsert_catalog(&volume.id, volume.draft()) else {
+                            continue;
+                        };
+                        added += 1;
+                        if let Some(url) = &volume.thumbnail {
+                            covers.push(CoverRequest {
+                                id,
+                                url: url.clone(),
+                            });
+                        }
+                    }
+                }
+
+                if !covers.is_empty() {
+                    state.jobs.covers.request(covers, fetch_covers);
+                }
+                state.toast(format!("Synced {added} books."));
+            }
+            Err(error) => state.toast(error),
+        }
+    }
+
+    if let Some(result) = state.jobs.import.take() {
+        state.import_busy = false;
+        changed = true;
+        match result {
+            Ok(id) => {
+                state.reload();
+                state.detail = Some(id);
+                state.covers.clear();
+                state.covers_ready.clear();
+                state.toast("Book imported.");
+            }
+            Err(error) => state.toast(format!("Import failed: {error}")),
+        }
+    }
+
+    if let Some(result) = state.jobs.download.take() {
+        state.download_busy = false;
+        state.downloading = None;
+        changed = true;
+        let target = state.pending_download.take();
+        match (result, target) {
+            (Ok(bytes), Some(id)) => match state
+                .store
+                .as_mut()
+                .map(|store| store.attach_file(&id, bytes))
+            {
+                Some(Ok(id)) => {
+                    state.detail = Some(id);
+                    state.toast("Downloaded. Ready to read.");
+                }
+                Some(Err(error)) => state.toast(format!("Could not attach EPUB: {error}")),
+                None => state.toast("Library is unavailable."),
+            },
+            (Ok(_), None) => {}
+            (Err(error), _) => state.toast(format!("Download failed: {error}")),
+        }
+    }
+
+    if let Some(covers) = state.jobs.covers.take() {
+        changed = true;
+        if let Some(store) = &mut state.store {
+            for cover in covers {
+                let _ = store.save_cover(&cover.id, &cover.bytes, "jpg");
+                state.covers.remove(&cover.id);
+                state.covers_ready.remove(&cover.id);
+            }
+        }
+    }
+
+    changed |= state.load_covers();
+    changed |= state.load_reader_images();
+
+    // Restore a saved position once the new chapter has a measured scroll range.
+    if let Some(reader) = &mut state.reader
+        && let Some(fraction) = reader.pending
+    {
+        let max = reader.scroll.get()[1];
+        if max > 0.5 {
+            tx.scroll_to_instant("reader-scroll", 0.0, fraction * max);
+            reader.pending = None;
+        }
+    }
+
+    if state
+        .reader
+        .as_ref()
+        .is_some_and(|reader| reader.pending.is_none())
+        && state.save_reader(SaveMode::Auto)
+    {
+        changed = true;
+    }
+
+    if let Some((_, until)) = &state.toast
+        && now >= *until
+    {
+        state.toast = None;
+        changed = true;
+    }
+
+    changed
+}
+
+/// Extracts a chapter image once and loads it as a file, which the decoder handles off thread.
+fn cache_path(root: &std::path::Path, book: &BookId, href: &str) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    href.hash(&mut hasher);
+    let stem = format!("{:x}", hasher.finish());
+    let ext = href
+        .rsplit('.')
+        .next()
+        .filter(|ext| ext.len() <= 5)
+        .unwrap_or("img");
+    let dir = root.join(CACHE_DIR).join(book.as_str().replace(':', "_"));
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join(format!("{stem}.{ext}")))
+}
+
+/// Deterministic cover colour index, stable for the life of a book.
+pub fn cloth_index(id: &BookId) -> usize {
+    // FNV-1a spreads short hex ids across the six cloth colours better than a sum.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in id.as_str().bytes() {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    (hash % 6) as usize
+}
+
+use crate::theme;

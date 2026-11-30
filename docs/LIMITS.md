@@ -1,0 +1,70 @@
+# Limits
+
+Read this before calling the app a Play Books replacement. It is not one.
+
+## No Play Books API
+
+Google publishes no API for Play Books libraries, purchases, reading positions, highlights or
+notes. The closest documented surface is the Books API's `mylibrary` shelves. It can list volumes
+that the account can access and sometimes offers an EPUB download for free/public-domain titles.
+It is not the Play Books shelf, and Google can change or restrict it.
+
+Consequences:
+
+- Library sync shows what the Books API exposes, not necessarily every Play Books purchase.
+- Reading progress is local. It does not sync to Google or another device.
+- Highlights, notes, bookmarks and dictionary lookups are not implemented.
+
+## DRM
+
+Most purchased Play Books are encrypted with Adobe ACS or Google's own wrapping. This app:
+
+- Detects content encryption and marks the book `DRM`.
+- Refuses to open it and offers **Open in Play Books**.
+- Never strips DRM.
+
+Free catalog EPUBs without `acsTokenLink` download and read normally.
+
+## EPUB only
+
+- No PDF. Play Books sells PDFs; this reader does not rasterize them.
+- No MOBI, AZW, CBZ or audiobooks.
+- Fixed-layout EPUBs render as reflowable text. Comics and children's books will look wrong.
+- Complex CSS is ignored: floats, absolute positioning, multi-column, custom fonts.
+- SVG images are decoded when possible; SVG **text** is not rendered by Rune's decoder.
+- MathML and footnotes are read as plain text.
+
+## Reading scope
+
+- One column, Latin-first typography. Font fallback handles other scripts, but bidi and vertical
+  text are not tuned.
+- No two-page spread, no pagination mode, no text-to-speech, no search inside a book.
+- Chapter navigation is spine order; a malformed EPUB may expose odd chapter titles.
+
+## Authentication
+
+- You must own the OAuth client and API key.
+- Desktop OAuth uses a loopback redirect. A firewall that blocks `127.0.0.1:8976` breaks sign-in.
+- Tokens are stored in a `0600` JSON file, not the OS keychain. `library.json` (client id,
+  secret, API key) is also `0600`.
+- Google may require app verification for wider distribution. Personal test users are fine.
+
+## Network
+
+- Import, reading, progress and covers work offline.
+- Catalog search, sync and downloads need the network.
+- A missing API key usually means `429`, not a friendly empty result.
+
+## Platform
+
+- Primary target is macOS (Apple Silicon, Metal). Windows and Linux are supported by Rune but were
+  not exercised here.
+- System dark mode chooses the UI palette. Reader paper is independent.
+- Native file dialogs use Rune's `native-file-dialog` feature; drag and drop is a fallback.
+
+## Data
+
+- The library is a JSON file plus EPUBs and covers. Back it up by copying the folder.
+- No database migration beyond the version check; a newer `library.json` refuses to open rather
+  than corrupt.
+- Removing a book deletes its EPUB, cover and progress. Chapter image cache may remain.

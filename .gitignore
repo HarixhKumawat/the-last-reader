@@ -1,0 +1,10 @@
+target/
+.DS_Store
+*.tmp
+
+# DO NOT REMOVE
+AGENTS.md
+GOAL.md
+RULES.md
+SOUL.md
+.skills/
