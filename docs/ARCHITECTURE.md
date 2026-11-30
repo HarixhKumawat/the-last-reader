@@ -11,7 +11,7 @@
 │ playbooks-core                                              │
 │   store · model · epub (rbook) · books_api · auth            │
 ├─────────────────────────────────────────────────────────────┤
-│ std fs · rbook · roxmltree · ureq · sha2                    │
+│ std fs · rbook · html5ever · ureq · sha2                    │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -48,23 +48,65 @@ open_reader(id) ──▶ Store::file_path ──▶ Epub::open
 `Epub` wraps `rbook::Epub`, which owns the archive and parses EPUB 2 and 3. Chapter bodies parse
 on demand, which keeps a 2,000-chapter book cheap to open.
 
+## Chapter structure
+
+`rbook` gives the spine and the TOC. A TOC entry may point at a fragment inside a large XHTML file,
+so chapters are built from **TOC targets**, not spine files:
+
+```
+TOC entry ──▶ (href, #anchor, title)
+                   │
+       group by href, drop anchorless parents
+                   │
+            section = [anchor, next anchor)
+                   │
+            parse only that block range
+```
+
+If the TOC is too small (parts only), the spine is the fallback. This is why a 9-file edition of *The
+Idiot* becomes 50 readable chapters instead of 9 files or 1 giant blob.
+
 ## XHTML pipeline
 
 ```
-raw XHTML (rbook resource)
-   │  decode named entities (not &amp; — the XML parser owns that)
+raw HTML/XHTML (rbook resource)
+   │  html5ever (HTML5, forgiving)
    ▼
-roxmltree
-   │  body walk
+RcDom body walk
+   │  headings, paragraphs, blockquotes, lists, images
+   │  inline <em>/<strong>/<code> → byte-offset InlineSpan
    ▼
 blocks: Heading | Paragraph(kind) | Image
-   │  inline <em>/<strong>/<code> become byte-offset InlineSpan
+   │  all-bold short paragraph → Heading
+   │  line-per-paragraph OCR → merge into ~420-char paragraphs
    ▼
 views::reader maps spans to rune::Span
 ```
 
-Malformed documents fall back to a tag stripper rather than failing the chapter. Font-obfuscation
-`encryption.xml` is allowed; any other encrypted resource marks the book `drm`.
+Strict XML parsing was the wrong tool: one unclosed `<p>` or bare `&nbsp;` turned a whole chapter
+into stripped text. Font-obfuscation `encryption.xml` is allowed; any other encrypted resource marks
+the book `drm`.
+
+## Server import
+
+```
+URL ──▶ ureq GET ──▶ starts with PK? ──yes──▶ Store::import_bytes
+                            │no
+                            ▼
+                    html_import::epub_from_html
+                    (title, raw page → one-chapter EPUB)
+```
+
+Remote HTML images are not fetched; text and headings are. An HTML page gets a synthetic OPF, nav,
+spine and `dc:source` with the URL.
+
+## Reader chrome
+
+- Top bar reserves a macOS traffic-light band (`TITLEBAR_INSET`), or zero in full screen.
+- Contents is an in-flow 300 pt panel. It shrinks the reading column instead of covering it.
+- Brightness is an app-level black overlay above the reader: 0–100 in prefs, 5 pt steps,
+  1 pt with ⌘, and a 10-point jump at the floor. Desktop OS brightness is not exposed portably.
+- Full screen follows `ReaderPrefs::auto_full_screen`; opening requests it, closing exits.
 
 ## Progress
 
@@ -136,7 +178,7 @@ Jobs: import, catalog search, sign-in, shelf sync, EPUB download, cover fetch.
 
 ```
 <data>/PlayBooks/
-  library.json    version, books, progress, prefs, Google config
+  library.json    version, books, progress, prefs, Google config (0600)
   tokens.json     0600
   books/          <hash>.epub
   covers/         <id>.<ext>

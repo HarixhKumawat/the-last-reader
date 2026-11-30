@@ -48,6 +48,16 @@ fn main() {
         );
     }
 
+    let empty = chapters
+        .iter()
+        .filter(|chapter| {
+            epub.chapter(chapter.index)
+                .map(|body| body.blocks.is_empty())
+                .unwrap_or(true)
+        })
+        .count();
+    println!("empty sections: {empty}");
+
     if let Ok(first) = epub.chapter(0) {
         println!("first blocks: {}", first.blocks.len());
         for block in first.blocks.iter().take(3) {

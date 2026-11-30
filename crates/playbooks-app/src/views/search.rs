@@ -1,6 +1,6 @@
 //! Google Books search: the catalog path into the local shelf.
 
-use rune::{Cx, El, ScrollSpec, Tx, col, el, row, text, text_input};
+use rune::{Align, Cx, El, ScrollSpec, Tx, col, el, row, text, text_input};
 
 use playbooks_core::books_api::Volume;
 
@@ -33,7 +33,10 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         ))
         .child(
             row()
-                .w(380.0)
+                .w_full()
+                .max_w(420.0)
+                .min_w(180.0)
+                .grow(1.0)
                 .h(38.0)
                 .px(12.0)
                 .gap(8.0)
@@ -48,6 +51,8 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                         .label("Search Google Books")
                         .placeholder("Title, author or ISBN", p.faint)
                         .color(p.text)
+                        .single_line()
+                        .align_y(Align::Center)
                         .grow(1.0)
                         .h_full()
                         .px(0.0)

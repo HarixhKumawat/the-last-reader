@@ -10,8 +10,8 @@
 //! Parsing is HTML5, not strict XML. Real EPUBs ship unclosed `<p>`, bare `&nbsp;` and HTML
 //! entities; an XML parser turns one bad tag into a whole chapter of stripped text.
 
+use html5ever::ParseOpts;
 use html5ever::tendril::TendrilSink;
-use html5ever::{ParseOpts, parse_document};
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
 
 use super::clean_text;
@@ -67,8 +67,7 @@ impl Block {
 
 /// Tags that never contribute reading text.
 const SKIPPED: [&str; 10] = [
-    "head", "script", "style", "title", "svg", "math", "noscript", "template", "iframe",
-    "nav",
+    "head", "script", "style", "title", "svg", "math", "noscript", "template", "iframe", "nav",
 ];
 
 /// Container tags: walk through them without forcing a paragraph break.
@@ -131,11 +130,46 @@ impl InlineStyle {
 #[derive(Default)]
 struct Builder {
     blocks: Vec<Block>,
+    anchors: Vec<(String, usize)>,
     text: String,
     spans: Vec<InlineSpan>,
+    plain_chars: usize,
     last_space: bool,
     kind: TextKind,
     heading: Option<u8>,
+}
+
+/// A parsed chapter document and every anchor boundary inside it.
+pub struct Document {
+    pub blocks: Vec<Block>,
+    anchors: Vec<(String, usize)>,
+}
+
+impl Document {
+    /// Blocks between two anchors. Missing bounds fall back to the document's ends.
+    pub fn section(&self, start: Option<&str>, end: Option<&str>) -> Vec<Block> {
+        let from = match start {
+            None => 0,
+            // A TOC anchor that does not exist in the file would duplicate content; render
+            // nothing rather than repeat every earlier chapter in the same file.
+            Some(name) => match self.boundary(name) {
+                Some(at) => at,
+                None => return Vec::new(),
+            },
+        };
+        let to = end
+            .and_then(|name| self.boundary(name))
+            .unwrap_or(self.blocks.len())
+            .max(from);
+        merge_wrapped(self.blocks[from..to].to_vec())
+    }
+
+    fn boundary(&self, name: &str) -> Option<usize> {
+        self.anchors
+            .iter()
+            .find(|(anchor, _)| anchor == name)
+            .map(|(_, at)| *at)
+    }
 }
 
 impl Builder {
@@ -170,6 +204,9 @@ impl Builder {
         let end = self.text.len();
         if start < end && !style.plain() {
             self.push_span(start, end, style);
+        }
+        if style.plain() {
+            self.plain_chars += end - start;
         }
     }
 
@@ -216,6 +253,12 @@ impl Builder {
         let spans = std::mem::take(&mut self.spans);
         let block = match self.heading.take() {
             Some(level) => Block::Heading { level, text, spans },
+            // A short, entirely bold paragraph is a chapter title in many older EPUBs.
+            None if self.plain_chars == 0 && text.len() < 90 => Block::Heading {
+                level: 2,
+                text,
+                spans,
+            },
             None => Block::Paragraph {
                 kind: self.kind,
                 text,
@@ -226,6 +269,13 @@ impl Builder {
         self.reset();
     }
 
+    fn mark(&mut self, anchor: &str) {
+        if anchor.is_empty() || self.anchors.iter().any(|(name, _)| name == anchor) {
+            return;
+        }
+        self.anchors.push((anchor.to_string(), self.blocks.len()));
+    }
+
     fn image(&mut self, href: String, alt: String) {
         self.flush();
         self.blocks.push(Block::Image { href, alt });
@@ -234,6 +284,7 @@ impl Builder {
     fn reset(&mut self) {
         self.text.clear();
         self.spans.clear();
+        self.plain_chars = 0;
         self.last_space = true;
         self.kind = TextKind::Body;
         self.heading = None;
@@ -241,26 +292,153 @@ impl Builder {
 }
 
 /// Converts chapter HTML into blocks. `chapter_href` anchors relative image references.
+#[cfg(test)]
 pub fn parse_chapter(html: &str, chapter_href: &str) -> Vec<Block> {
+    merge_wrapped(parse_document(html, chapter_href).blocks)
+}
+
+/// Parses a chapter and keeps only the section between two anchors.
+pub fn parse_section(
+    html: &str,
+    chapter_href: &str,
+    start: Option<&str>,
+    end: Option<&str>,
+) -> Vec<Block> {
+    parse_document(html, chapter_href).section(start, end)
+}
+
+/// Parses one document, recording anchor ids for section slicing.
+pub fn parse_document(html: &str, chapter_href: &str) -> Document {
     let document = html.trim_start_matches('\u{feff}');
 
     // A spine entry that is an SVG page draws as one image.
-    if document.trim_start().starts_with("<svg") || document.trim_start().starts_with("<?xml")
-        && document.contains("<svg")
-        && !document.contains("<body")
+    if document.trim_start().starts_with("<svg")
+        || document.trim_start().starts_with("<?xml")
+            && document.contains("<svg")
+            && !document.contains("<body")
     {
-        return vec![Block::Image {
-            href: chapter_href.to_string(),
-            alt: "Page".into(),
-        }];
+        return Document {
+            blocks: vec![Block::Image {
+                href: chapter_href.to_string(),
+                alt: "Page".into(),
+            }],
+            anchors: Vec::new(),
+        };
     }
 
-    let dom: RcDom = parse_document(RcDom::default(), ParseOpts::default()).one(document);
+    let dom: RcDom =
+        html5ever::parse_document(RcDom::default(), ParseOpts::default()).one(document);
     let base = super::parent_dir(chapter_href);
     let mut builder = Builder::default();
     walk(&dom.document, &Context::body(), &base, &mut builder);
     builder.flush();
-    builder.blocks
+
+    Document {
+        blocks: builder.blocks,
+        anchors: builder.anchors,
+    }
+}
+
+/// Target size for a merged paragraph in line-broken conversions.
+const WRAPPED_TARGET: usize = 420;
+
+/// Some EPUBs put every typographic line in its own `<p>`. Detect that shape and join lines
+/// into paragraphs of a readable size. Well-formed books fail the shape test and pass through.
+fn merge_wrapped(blocks: Vec<Block>) -> Vec<Block> {
+    let bodies: Vec<&Block> = blocks
+        .iter()
+        .filter(|block| {
+            matches!(
+                block,
+                Block::Paragraph {
+                    kind: TextKind::Body,
+                    ..
+                }
+            )
+        })
+        .collect();
+    if bodies.len() < 8 {
+        return blocks;
+    }
+
+    let short = bodies
+        .iter()
+        .filter(|block| block.text().len() < 110)
+        .count();
+    let open = bodies
+        .iter()
+        .filter(|block| !ends_sentence(block.text()))
+        .count();
+    let shaped = short * 100 / bodies.len() >= 60 && open * 100 / bodies.len() >= 25;
+    if !shaped {
+        return blocks;
+    }
+
+    let mut out: Vec<Block> = Vec::with_capacity(bodies.len());
+    for block in blocks {
+        let merge = match (out.last(), &block) {
+            (
+                Some(Block::Paragraph {
+                    kind: TextKind::Body,
+                    text: previous,
+                    ..
+                }),
+                Block::Paragraph {
+                    kind: TextKind::Body,
+                    text: next,
+                    ..
+                },
+            ) => {
+                !previous.contains('\n')
+                    && !next.contains('\n')
+                    && (previous.len() < WRAPPED_TARGET
+                        || !ends_sentence(previous)
+                        || starts_lower(next))
+            }
+            _ => false,
+        };
+
+        if !merge {
+            out.push(block);
+            continue;
+        }
+
+        let Some(Block::Paragraph {
+            text: previous,
+            spans,
+            ..
+        }) = out.last_mut()
+        else {
+            continue;
+        };
+        let offset = previous.len() + 1;
+        previous.push(' ');
+        previous.push_str(block.text());
+
+        if let Block::Paragraph { spans: next, .. } = block {
+            spans.extend(next.into_iter().map(|mut span| {
+                span.start += offset;
+                span.end += offset;
+                span
+            }));
+        }
+    }
+    out
+}
+
+fn ends_sentence(text: &str) -> bool {
+    text.trim_end()
+        .chars()
+        .last()
+        .is_some_and(|ch| matches!(ch, '.' | '!' | '?'))
+}
+
+fn starts_lower(text: &str) -> bool {
+    text.trim_start()
+        .trim_start_matches(['"', '\'', '“', '‘'])
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_lowercase())
 }
 
 fn walk(node: &Handle, ctx: &Context, base: &str, builder: &mut Builder) {
@@ -272,6 +450,14 @@ fn walk(node: &Handle, ctx: &Context, base: &str, builder: &mut Builder) {
             }
             NodeData::Element { name, attrs, .. } => {
                 let tag = name.local.as_ref();
+                if let Some(id) = attr(attrs, "id") {
+                    builder.mark(&id);
+                }
+                if tag == "a"
+                    && let Some(name) = attr(attrs, "name")
+                {
+                    builder.mark(&name);
+                }
                 if SKIPPED.contains(&tag) {
                     continue;
                 }
@@ -431,4 +617,3 @@ pub fn plain_text(html: &str) -> String {
 
     clean_text(out)
 }
-

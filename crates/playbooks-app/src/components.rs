@@ -135,6 +135,41 @@ pub fn button_tx(
     el
 }
 
+pub fn switch(
+    key: impl Into<String>,
+    label: &str,
+    on: bool,
+    palette: &Palette,
+    on_toggle: impl Fn(&mut State) + 'static,
+) -> El {
+    el().key(key)
+        .size(38.0, 22.0)
+        .radius(11.0)
+        .fill(match on {
+            true => palette.accent,
+            false => palette.text.alpha(0.18),
+        })
+        .cursor(Cursor::Pointer)
+        .role("switch")
+        .label(label)
+        .checked(on)
+        .focusable(true)
+        .child(
+            el().absolute(
+                match on {
+                    true => 18.0,
+                    false => 2.0,
+                },
+                2.0,
+            )
+            .size(18.0, 18.0)
+            .radius(9.0)
+            .fill(palette.card)
+            .shadow(1.0, 3.0, palette.shadow),
+        )
+        .on_press(on_toggle)
+}
+
 pub fn icon_button(
     key: impl Into<String>,
     path: &'static str,

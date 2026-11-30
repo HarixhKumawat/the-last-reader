@@ -4,7 +4,7 @@ use std::io::{Cursor, Write};
 
 use zip::write::SimpleFileOptions;
 
-use super::xhtml::TextKind;
+use super::xhtml::{TextKind, parse_chapter};
 use super::*;
 
 const CONTAINER: &str = r#"<?xml version="1.0"?>
@@ -47,6 +47,7 @@ const NAV: &str = r#"<?xml version="1.0" encoding="utf-8"?>
       <ol>
         <li><a href="Text/chapter.xhtml">The Start</a></li>
         <li><a href="Text/chapter2.xhtml#part">Second Wind</a></li>
+        <li><a href="Text/chapter2.xhtml#later">Later Wind</a></li>
       </ol>
     </nav>
   </body>
@@ -65,7 +66,12 @@ const CHAPTER_ONE: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 
 const CHAPTER_TWO: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml">
-  <body><p>Second chapter&nbsp;text.</p></body>
+  <body>
+    <h1 id="part">Second Wind</h1>
+    <p>Second chapter&nbsp;text.</p>
+    <h1 id="later">Later Wind</h1>
+    <p>Later text.</p>
+  </body>
 </html>"#;
 
 fn entry_options() -> SimpleFileOptions {
@@ -108,9 +114,10 @@ fn reads_metadata_and_spine_titles() {
     assert_eq!(book.description(), Some("A short tale."));
 
     let chapters = book.chapters();
-    assert_eq!(chapters.len(), 2, "linear=no nav is not a reading chapter");
+    assert_eq!(chapters.len(), 3, "the nav document is not prose");
     assert_eq!(chapters[0].title, "The Start");
     assert_eq!(chapters[1].title, "Second Wind");
+    assert_eq!(chapters[2].title, "Later Wind");
     assert_eq!(chapters[0].href, "/OEBPS/Text/chapter.xhtml");
     assert!(!book.is_drm());
 }
@@ -165,7 +172,13 @@ fn converts_paragraphs_spans_images_and_quotes() {
 #[test]
 fn decodes_entities_and_returns_covers_and_resources() {
     let chapter = book().chapter(1).unwrap();
-    assert_eq!(chapter.blocks[0].text(), "Second chapter\u{a0}text.");
+    assert_eq!(chapter.blocks[0].text(), "Second Wind");
+    assert_eq!(chapter.blocks[1].text(), "Second chapter\u{a0}text.");
+
+    let later = book().chapter(2).unwrap();
+    assert_eq!(later.blocks[0].text(), "Later Wind");
+    assert_eq!(later.blocks[1].text(), "Later text.");
+    assert_eq!(later.blocks.len(), 2, "slicing stops at the next anchor");
 
     let (bytes, ext) = book().cover().expect("cover from <meta name=cover>");
     assert_eq!(bytes, b"fake-jpeg");
@@ -247,6 +260,31 @@ fn parses_malformed_html_as_html5() {
     assert_eq!(texts, ["One", "first", "second \u{a0} line\nthird bold"]);
     assert!(matches!(blocks[0], Block::Heading { level: 1, .. }));
     assert!(matches!(blocks[2], Block::Paragraph { .. }));
+}
+
+#[test]
+fn merges_line_wrapped_paragraphs_and_promotes_bold_titles() {
+    let mut html = String::from("<p><b>CHAPTER II.</b></p>");
+    for _ in 0..12 {
+        html.push_str("<p>a line of converted text with no final punctuation</p>");
+    }
+    let blocks = parse_chapter(&html, "c.xhtml");
+    assert!(matches!(blocks[0], Block::Heading { level: 2, .. }));
+    assert!(blocks.len() <= 3, "line-per-paragraph input is merged");
+    assert!(blocks.iter().all(|block| !block.text().contains('\n')));
+}
+
+#[test]
+fn keeps_real_paragraphs_untouched() {
+    let mut html = String::new();
+    for _ in 0..10 {
+        html.push_str(&format!(
+            "<p>{}</p>",
+            "A complete sentence that belongs in its own paragraph. ".repeat(3)
+        ));
+    }
+    let blocks = parse_chapter(&html, "c.xhtml");
+    assert_eq!(blocks.len(), 10);
 }
 
 #[test]

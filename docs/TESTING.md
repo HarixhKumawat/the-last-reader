@@ -6,17 +6,18 @@
 cargo test
 ```
 
-45 tests, no network:
+53 tests, no network:
 
 | Area | Tests | What they pin |
 | --- | --- | --- |
-| EPUB | 12 | container/OPF, metadata, spine, TOC, spans, quotes, lists, images, entities, covers, DRM vs font obfuscation, malformed fallback, path resolution |
+| EPUB | 14 | container/OPF, metadata, spine, TOC, spans, quotes, lists, images, entities, covers, DRM vs font obfuscation, malformed fallback, path resolution |
 | Store | 9 | import, content dedupe, reopen, prefs, finished, removal, catalog upsert, merge, covers, continue-reading |
 | Google Books | 6 | search, DRM links, bearer, shelf ids, bad JSON, library dedupe |
+| HTML import | 2 | title, one-page EPUB, malformed HTML |
 | OAuth | 8 | PKCE URL, redirect parsing, state check, code exchange, refresh, token file mode, loopback |
-| App UI | 10 | cover → detail → reader, chapter keys, filters, progress save/restore, scroll fraction, prefs persistence, catalog add, image decode, percent math |
+| App UI | 14 | cover → reader, chapters, filters, progress/scroll restore, brightness keys, full screen prefs, server dialog/import, images, percent math |
 
-The UI tests build the real view for a 1180×780 window, seed a temporary library, click elements by
+The UI tests build the real view for a 1180×740 window, seed a temporary library, click elements by
 key through `rune::Runtime`, and assert the resulting state.
 
 ## Headless renders
@@ -29,6 +30,8 @@ cargo run -p playbooks -- --snap target/reader.png --scene illustration --at 10
 cargo run -p playbooks -- --snap target/detail.png --scene detail --theme light --at 4
 cargo run -p playbooks -- --snap target/settings.png --scene settings --theme light
 cargo run -p playbooks -- --snap target/search.png --scene search --theme light
+cargo run -p playbooks -- --snap target/server.png --scene url --theme light
+cargo run -p playbooks -- --snap target/dim.png --scene dim
 cargo run -p playbooks -- --tree target/tree.json --scene reader
 ```
 
@@ -38,7 +41,19 @@ first-frame snapshot shows the typographic fallback and alt text.
 `--tree` dumps element rects, text styles and accessibility bounds. Use it to verify a layout rather
 than eyeballing a PNG.
 
-Scenes: `reader`, `illustration`, `detail`, `search`, `settings`, `prefs`, `toc`.
+Scenes: `reader`, `illustration`, `detail`, `search`, `settings`, `prefs`, `toc`, `url`, `dim`.
+
+Keyboard check: `--script` with three `{"type":"key","name":"Down"}` events leaves the footer at
+`Light 85%`.
+
+The upstream fixture `crates/playbooks-core/tests/fixtures/rbook-example.epub` is parsed in tests.
+A real line-broken edition was checked with:
+
+```sh
+cargo run -p playbooks-core --example epub_info -- /path/to/the-idiot.epub
+```
+
+It reports 50 chapters, 0 empty sections and multi-sentence paragraphs.
 
 ## Manual checklist
 
@@ -52,6 +67,10 @@ Scenes: `reader`, `illustration`, `detail`, `search`, `settings`, `prefs`, `toc`
 8. Google: complete [GOOGLE_SETUP.md](GOOGLE_SETUP.md), sign in, sync. Shelf count increases.
 9. Download a free catalog EPUB; Read becomes enabled and works offline after disabling the network.
 10. Open a DRM volume; Read is absent, Play Books link works.
+11. Open Contents; the reading column shrinks, no clipping, at 920×620 too.
+12. In the reader, ↓/↑ dim and brighten; ⌘↓ moves one point; at 8% one more press reaches 0%.
+13. Enable Full screen in Settings; opening a book hides the window chrome, closing restores it.
+14. From URL: serve an HTML page locally (`python3 -m http.server`) and import it.
 
 ## Failure injection
 

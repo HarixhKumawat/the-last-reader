@@ -143,11 +143,23 @@ pub struct ReaderPrefs {
     pub font_size: f32,
     #[serde(default = "default_line_height")]
     pub line_height: f32,
+    /// App-level screen dimming, 0–100. 100 is undimmed.
+    #[serde(default = "default_brightness")]
+    pub brightness: f32,
+    /// Enter full screen when a book opens.
+    #[serde(default)]
+    pub auto_full_screen: bool,
 }
 
 pub const MIN_FONT_SIZE: f32 = 14.0;
 pub const MAX_FONT_SIZE: f32 = 30.0;
 pub const FONT_STEP: f32 = 1.0;
+pub const MIN_BRIGHTNESS: f32 = 0.0;
+pub const MAX_BRIGHTNESS: f32 = 100.0;
+pub const BRIGHTNESS_STEP: f32 = 5.0;
+pub const BRIGHTNESS_FINE_STEP: f32 = 1.0;
+pub const BRIGHTNESS_FLOOR: f32 = 10.0;
+pub const BRIGHTNESS_DIM: f32 = 0.95;
 
 fn default_font_size() -> f32 {
     20.0
@@ -157,12 +169,18 @@ fn default_line_height() -> f32 {
     1.7
 }
 
+fn default_brightness() -> f32 {
+    MAX_BRIGHTNESS
+}
+
 impl Default for ReaderPrefs {
     fn default() -> Self {
         Self {
             theme: ReaderTheme::default(),
             font_size: default_font_size(),
             line_height: default_line_height(),
+            brightness: default_brightness(),
+            auto_full_screen: false,
         }
     }
 }

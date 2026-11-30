@@ -68,7 +68,9 @@ Latin text only is a known gap. Font fallback handles other scripts through the 
 ```
 
 - Sidebar 236 pt. Content gutters 32 pt. Cards 152×228, adaptive columns with 26 pt gaps.
-- Reader: 58 pt top bar, 660 pt column, 50 pt footer with progress rule.
+- Reader: 58 pt top bar plus a 28 pt macOS traffic-light band, 660 pt max column, 50 pt footer
+  with progress and light readout.
+- Contents is in-flow: a 300 pt panel pushes the column; it never covers prose.
 - Detail: 820 pt sheet over a 38% scrim; cover 204×306.
 - Settings: 760 pt cards, generous 24 pt padding.
 
@@ -77,7 +79,8 @@ Latin text only is a known gap. Font fallback handles other scripts through the 
 - Hover lifts with a 5% ink wash; press scales to 0.98.
 - Cover, card, chip and button are focusable with labels. Modals trap focus and dismiss on
   outside click or Escape.
-- Reader keys: `←`/`→` change chapter, Escape closes overlays then returns to the shelf.
+- Reader keys: `←`/`→` change chapter; `↑`/`↓` dim and brighten (⌘ for 1%); Escape closes
+  overlays then returns to the shelf. PageUp/PageDown scroll.
 - Global: `⌘F` focuses search, `⌘O` imports, Escape unwinds one layer.
 - Toasts sit bottom-right for 3.6 s; they never stack.
 
@@ -93,3 +96,11 @@ book earns one quiet toast: "Finished. Nicely read."
 - **Errors:** inline banner for search, toast for actions, full page only when the library cannot
   open, with the path and a retry.
 - **DRM:** gold badge, one sentence, link to Play Books.
+- **Server:** URL field accepts an EPUB or an HTML page; one clear paragraph explains the result.
+- **Brightness:** an app-level dim overlay, 0–100. Footer reads `Light 80%`; at 0 the overlay is
+  5% short of black and ↑ still restores it.
+
+## Full screen
+
+Settings has a switch, memory persisted. When on, opening a book requests full screen and the
+traffic-light band collapses; closing restores window chrome. Default off.

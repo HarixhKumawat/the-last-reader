@@ -1,6 +1,6 @@
 //! The shelf: continue-reading card, filters and the cover grid.
 
-use rune::{Cx, El, FileDialogOptions, ScrollSpec, Tx, col, el, row, text, text_input};
+use rune::{Align, Cx, El, FileDialogOptions, ScrollSpec, Tx, col, el, row, text, text_input};
 
 use crate::components::{self, Kind};
 use crate::state::{Filter, Page, State};
@@ -34,6 +34,13 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             Kind::Primary,
             &p,
             open_import_dialog,
+        ))
+        .child(components::button(
+            "import-url",
+            "From URL",
+            Kind::Outline,
+            &p,
+            |state: &mut State| state.open_url_dialog(),
         ));
 
     let mut chips = row().gap(space::SM).center_y();
@@ -135,6 +142,8 @@ fn search_field(state: &State, p: &theme::Palette) -> El {
                 .label("Search library")
                 .placeholder("Search your library", p.faint)
                 .color(p.text)
+                .single_line()
+                .align_y(Align::Center)
                 .grow(1.0)
                 .h_full()
                 .px(0.0)
@@ -327,6 +336,13 @@ fn empty(state: &State, p: &theme::Palette) -> El {
                     Kind::Outline,
                     p,
                     |state: &mut State| state.set_page(Page::Search),
+                ))
+                .child(components::button(
+                    "empty-url",
+                    "From URL",
+                    Kind::Outline,
+                    p,
+                    |state: &mut State| state.open_url_dialog(),
                 ))
                 .child(components::button(
                     "empty-sample",

@@ -15,7 +15,7 @@
 //!      └── manifest/cover ──▶  Vec<Block>
 //! ```
 
-mod entities;
+pub(crate) mod entities;
 mod xhtml;
 
 use std::io::Cursor;
@@ -24,8 +24,6 @@ use std::path::Path;
 use crate::error::{Error, Result};
 
 pub use xhtml::{Block, InlineSpan, TextKind};
-
-use xhtml::parse_chapter;
 
 /// Where the package's encryption document lives inside the archive.
 const ENCRYPTION: &str = "META-INF/encryption.xml";
@@ -63,8 +61,16 @@ pub struct Epub {
     inner: rbook::Epub,
     meta: Meta,
     chapters: Vec<ChapterInfo>,
+    sections: Vec<Section>,
     cover: Option<(Vec<u8>, String)>,
     drm: bool,
+}
+
+/// Anchor range for a chapter carved out of a larger XHTML file.
+#[derive(Clone, Debug, Default)]
+struct Section {
+    start: Option<String>,
+    end: Option<String>,
 }
 
 impl std::fmt::Debug for Epub {
@@ -92,13 +98,14 @@ impl Epub {
             .map_err(|error| Error::Book(format!("not an EPUB: {error}")))?;
 
         let meta = read_meta(&inner);
-        let chapters = read_chapters(&inner);
+        let (chapters, sections) = read_structure(&inner);
         let cover = read_cover(&inner);
 
         Ok(Self {
             inner,
             meta,
             chapters,
+            sections,
             cover,
             drm,
         })
@@ -144,8 +151,14 @@ impl Epub {
             .get(index)
             .ok_or_else(|| Error::Book(format!("chapter {index} out of range")))?;
         let html = self.read_text(&item.href)?;
+        let section = self.sections.get(index).cloned().unwrap_or_default();
         Ok(Chapter {
-            blocks: parse_chapter(&html, &item.href),
+            blocks: xhtml::parse_section(
+                &html,
+                &item.href,
+                section.start.as_deref(),
+                section.end.as_deref(),
+            ),
         })
     }
 
@@ -212,53 +225,178 @@ fn read_meta(epub: &rbook::Epub) -> Meta {
     }
 }
 
-fn read_chapters(epub: &rbook::Epub) -> Vec<ChapterInfo> {
-    let mut chapters = Vec::new();
-    for spine in epub.spine().iter() {
-        if !spine.is_linear() {
-            continue;
-        }
-        let Some(entry) = spine.manifest_entry() else {
+fn read_structure(epub: &rbook::Epub) -> (Vec<ChapterInfo>, Vec<Section>) {
+    let spine: Vec<(String, String)> = epub
+        .spine()
+        .iter()
+        .filter(|item| item.is_linear())
+        .filter_map(|item| item.manifest_entry())
+        .filter(|entry| is_readable(entry.media_type()))
+        .filter(|entry| !entry.properties().iter().any(|property| property == "nav"))
+        .map(|entry| {
+            let href = entry.href().path().decode().into_owned();
+            (href, String::new())
+        })
+        .collect();
+
+    if spine.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+
+    let labels = toc_labels(epub);
+    let targets = toc_targets(epub, &spine, &labels);
+
+    if targets.len() >= spine.len() {
+        return sections_from_targets(targets);
+    }
+
+    let chapters = spine
+        .into_iter()
+        .enumerate()
+        .map(|(index, (href, _))| ChapterInfo {
+            index,
+            title: labels
+                .get(&href)
+                .cloned()
+                .unwrap_or_else(|| format!("Chapter {}", index + 1)),
+            href,
+        })
+        .collect::<Vec<_>>();
+    let sections = chapters.iter().map(|_| Section::default()).collect();
+    (chapters, sections)
+}
+
+/// First TOC label for each readable file, for spine-order fallback.
+fn toc_labels(epub: &rbook::Epub) -> std::collections::HashMap<String, String> {
+    let mut labels = std::collections::HashMap::new();
+    let Some(root) = epub.toc().contents() else {
+        return labels;
+    };
+
+    for entry in root.flatten() {
+        let Some(item) = entry.manifest_entry() else {
             continue;
         };
-        if !is_readable(entry.media_type()) {
-            continue;
+        let href = item.href().path().decode().into_owned();
+        let label = clean_text(entry.label());
+        if !label.is_empty() {
+            labels.entry(href).or_insert(label);
         }
-        // The EPUB 3 navigation document is a page of links, not prose.
-        if entry.properties().iter().any(|property| property == "nav") {
+    }
+    labels
+}
+
+#[derive(Clone)]
+struct Target {
+    title: String,
+    href: String,
+    anchor: Option<String>,
+}
+
+/// TOC entries that point inside the readable spine. Anchorless parents of anchored
+/// children are dropped so a part heading does not duplicate its chapters.
+fn toc_targets(
+    epub: &rbook::Epub,
+    spine: &[(String, String)],
+    _labels: &std::collections::HashMap<String, String>,
+) -> Vec<Target> {
+    let readable: std::collections::HashMap<&str, ()> =
+        spine.iter().map(|(href, _)| (href.as_str(), ())).collect();
+    let Some(root) = epub.toc().contents() else {
+        return Vec::new();
+    };
+
+    let mut found = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for entry in root.flatten() {
+        let Some(item) = entry.manifest_entry() else {
+            continue;
+        };
+        let href = item.href().path().decode().into_owned();
+        if !readable.contains_key(href.as_str()) {
             continue;
         }
 
-        let href = entry.href().path().decode().into_owned();
-        chapters.push(ChapterInfo {
-            index: chapters.len(),
-            title: String::new(),
+        let title = clean_text(entry.label());
+        if title.is_empty() {
+            continue;
+        }
+
+        let anchor = entry
+            .href()
+            .and_then(|href| href.fragment())
+            .map(decode_fragment)
+            .filter(|anchor| !anchor.is_empty());
+        if !seen.insert((href.clone(), anchor.clone())) {
+            continue;
+        }
+        found.push(Target {
+            title,
             href,
+            anchor,
         });
     }
 
-    // TOC labels win over a generated "Chapter N"; first label for a file wins.
-    let mut labels = std::collections::HashMap::new();
-    if let Some(root) = epub.toc().contents() {
-        for entry in root.flatten() {
-            let Some(item) = entry.manifest_entry() else {
-                continue;
-            };
-            let href = item.href().path().decode().into_owned();
-            let label = clean_text(entry.label());
-            if !label.is_empty() {
-                labels.entry(href).or_insert(label);
+    let mut per_href: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for target in &found {
+        *per_href.entry(target.href.clone()).or_default() += 1;
+    }
+
+    found
+        .into_iter()
+        .filter(|target| {
+            let count = per_href.get(&target.href).copied().unwrap_or(0);
+            !(count > 1 && target.anchor.is_none())
+        })
+        .collect()
+}
+
+fn sections_from_targets(targets: Vec<Target>) -> (Vec<ChapterInfo>, Vec<Section>) {
+    let mut chapters = Vec::with_capacity(targets.len());
+    let mut sections = Vec::with_capacity(targets.len());
+    let mut part: Option<String> = None;
+
+    for (index, target) in targets.iter().enumerate() {
+        let end = targets
+            .iter()
+            .skip(index + 1)
+            .find(|next| next.href == target.href)
+            .and_then(|next| next.anchor.clone());
+
+        let title = match is_part(&target.title) {
+            true => {
+                part = Some(target.title.clone());
+                target.title.clone()
             }
-        }
+            false => match &part {
+                Some(part) => format!("{part} · {}", target.title),
+                None => target.title.clone(),
+            },
+        };
+
+        chapters.push(ChapterInfo {
+            index,
+            title,
+            href: target.href.clone(),
+        });
+        sections.push(Section {
+            start: target.anchor.clone(),
+            end,
+        });
     }
 
-    for chapter in &mut chapters {
-        chapter.title = labels
-            .remove(&chapter.href)
-            .unwrap_or_else(|| format!("Chapter {}", chapter.index + 1));
-    }
+    (chapters, sections)
+}
 
-    chapters
+fn is_part(title: &str) -> bool {
+    let lower = title.to_lowercase();
+    lower.starts_with("part ") || lower.starts_with("book ") || lower.starts_with("volume ")
+}
+
+fn decode_fragment(fragment: &str) -> String {
+    percent_encoding::percent_decode_str(fragment)
+        .decode_utf8_lossy()
+        .into_owned()
 }
 
 fn read_cover(epub: &rbook::Epub) -> Option<(Vec<u8>, String)> {

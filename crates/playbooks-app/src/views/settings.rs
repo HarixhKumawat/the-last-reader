@@ -1,6 +1,6 @@
 //! Reader preferences, Google credentials and library location.
 
-use rune::{Color, Cx, El, ScrollSpec, Tx, col, el, row, text, text_input};
+use rune::{Align, Color, Cx, El, ScrollSpec, Tx, col, el, row, text, text_input};
 
 use playbooks_core::model::ReaderTheme;
 
@@ -187,6 +187,56 @@ fn reading_card(state: &State, p: &theme::Palette) -> El {
             heights,
             p,
         ))
+        .child(setting_row(
+            "Brightness",
+            "Arrows in the reader; ⌘ for 1%",
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(components::icon_button(
+                    "settings-bright-down",
+                    components::I_MINUS,
+                    "Dim",
+                    14.0,
+                    p,
+                    |state: &mut State| {
+                        state.adjust_brightness(-playbooks_core::model::BRIGHTNESS_STEP)
+                    },
+                ))
+                .child(
+                    text(format!("{:.0}%", prefs.brightness))
+                        .font(theme::UI_MEDIUM)
+                        .color(p.text)
+                        .w(40.0)
+                        .center(),
+                )
+                .child(components::icon_button(
+                    "settings-bright-up",
+                    components::I_PLUS,
+                    "Brighten",
+                    14.0,
+                    p,
+                    |state: &mut State| {
+                        state.adjust_brightness(playbooks_core::model::BRIGHTNESS_STEP)
+                    },
+                )),
+            p,
+        ))
+        .child(setting_row(
+            "Full screen",
+            "Hide window chrome while reading",
+            components::switch(
+                "auto-full-screen",
+                "Full screen while reading",
+                prefs.auto_full_screen,
+                p,
+                |state: &mut State| {
+                    let on = state.prefs().auto_full_screen;
+                    state.set_auto_full_screen(!on);
+                },
+            ),
+            p,
+        ))
         .child(
             el().w_full()
                 .padding(22.0)
@@ -278,6 +328,8 @@ fn google_card(state: &State, p: &theme::Palette) -> El {
                 .label("Google client id")
                 .placeholder("1234.apps.googleusercontent.com", p.faint)
                 .color(p.text)
+                .single_line()
+                .align_y(Align::Center)
                 .h(36.0)
                 .px(10.0)
                 .radius(radius::SM)
@@ -294,6 +346,8 @@ fn google_card(state: &State, p: &theme::Palette) -> El {
                 .label("Google client secret")
                 .placeholder("GOCSPX-…", p.faint)
                 .color(p.text)
+                .single_line()
+                .align_y(Align::Center)
                 .secure()
                 .h(36.0)
                 .px(10.0)
@@ -315,6 +369,8 @@ fn google_card(state: &State, p: &theme::Palette) -> El {
                         .label("Google Books API key")
                         .placeholder("AIza…", p.faint)
                         .color(p.text)
+                        .single_line()
+                        .align_y(Align::Center)
                         .h(36.0)
                         .px(10.0)
                         .radius(radius::SM)
@@ -330,6 +386,8 @@ fn google_card(state: &State, p: &theme::Palette) -> El {
                         .key("oauth-port")
                         .label("OAuth redirect port")
                         .color(p.text)
+                        .single_line()
+                        .align_y(Align::Center)
                         .h(36.0)
                         .px(10.0)
                         .radius(radius::SM)
@@ -389,6 +447,13 @@ fn library_card(state: &State, p: &theme::Palette) -> El {
                     move |_: &mut State, tx: &mut Tx| {
                         let _ = tx.open_path(&root);
                     },
+                ))
+                .child(components::button(
+                    "settings-url",
+                    "From URL",
+                    Kind::Outline,
+                    p,
+                    |state: &mut State| state.open_url_dialog(),
                 ))
                 .child(
                     text("Unencrypted EPUB only. No PDF, no DRM.")

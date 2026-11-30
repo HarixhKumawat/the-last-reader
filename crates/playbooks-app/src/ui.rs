@@ -36,6 +36,10 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         root = root.child(detail);
     }
 
+    if let Some(url) = views::import_url::view(state, cx) {
+        root = root.child(url);
+    }
+
     if let Some(confirm) = views::detail::confirm(state, cx) {
         root = root.child(confirm);
     }

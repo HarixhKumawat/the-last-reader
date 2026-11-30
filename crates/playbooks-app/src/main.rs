@@ -5,6 +5,7 @@
 //! `cargo run -p playbooks -- --snap target/library.png`.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod components;
 mod demo;
@@ -53,6 +54,10 @@ fn on_key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 state.cancel_remove();
                 return true;
             }
+            if state.url_open {
+                state.close_url_dialog();
+                return true;
+            }
             if state.detail.is_some() {
                 state.close_detail();
                 return true;
@@ -83,6 +88,22 @@ fn on_key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Right if state.reader.is_some() => {
             state.reader_next();
+            true
+        }
+        Key::Up if state.reader.is_some() => {
+            let step = match event.mods.cmd {
+                true => playbooks_core::model::BRIGHTNESS_FINE_STEP,
+                false => playbooks_core::model::BRIGHTNESS_STEP,
+            };
+            state.adjust_brightness(step);
+            true
+        }
+        Key::Down if state.reader.is_some() => {
+            let step = match event.mods.cmd {
+                true => playbooks_core::model::BRIGHTNESS_FINE_STEP,
+                false => playbooks_core::model::BRIGHTNESS_STEP,
+            };
+            state.adjust_brightness(-step);
             true
         }
         _ => false,
@@ -127,6 +148,15 @@ fn scene_illustration(state: &mut State) {
     state.reader_goto(1);
 }
 
+fn scene_url(state: &mut State) {
+    state.open_url_dialog();
+}
+
+fn scene_dim(state: &mut State) {
+    scene_illustration(state);
+    state.adjust_brightness(-85.0);
+}
+
 fn scene_toc(state: &mut State) {
     scene_reader(state);
     if let Some(reader) = &mut state.reader {
@@ -138,7 +168,7 @@ fn main() {
     rune::run(AppSpec::<State> {
         fonts: FONTS,
         families: ("Inter", "ui-monospace"),
-        min_size: Some((920.0, 620.0)),
+        min_size: Some((900.0, 600.0)),
         setup: Some(|state: &mut State, waker| state.setup(waker)),
         poll: Some(state::poll),
         on_key: Some(on_key),
@@ -150,7 +180,9 @@ fn main() {
             ("prefs", scene_prefs),
             ("toc", scene_toc),
             ("illustration", scene_illustration),
+            ("url", scene_url),
+            ("dim", scene_dim),
         ],
-        ..AppSpec::new("Play Books", (1180.0, 780.0), State::bootstrap, view)
+        ..AppSpec::new("Play Books", (1180.0, 740.0), State::bootstrap, view)
     });
 }

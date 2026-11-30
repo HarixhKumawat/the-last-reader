@@ -7,13 +7,23 @@ An unofficial, local-first Google Play Books client for macOS, Windows and Linux
 
 ![Reader](docs/images/reader-sepia.png)
 
+![Contents](docs/images/reader-toc.png)
+
+![Server import](docs/images/server-light.png)
+
+A real, line-broken EPUB edition after HTML5 parsing and TOC-anchor slicing:
+
+![The Idiot](docs/images/toc-idiot.png)
+
 ## What works
 
 - **Import** EPUBs by picker, file drop, or `⌘O`.
 - **Read** with Literata, adjustable size and line height, three papers (sepia, light, night),
-  chapters, contents drawer and inline illustrations.
+  chapter-aware contents, inline illustrations, app brightness (↑/↓, ⌘ for 1%), and optional
+  full screen while reading.
 - **Save progress** every 2.5 seconds and on exit; reopen lands on the same chapter and scroll
   position. Finished books are marked at the end.
+- **Read from a server**: paste an EPUB URL or an HTML page; an HTML page becomes a book.
 - **Download** free, unencrypted EPUBs from the Google Books catalog for offline reading.
 - **Sign in** with your own Google OAuth desktop client, **sync** the Books API "My Library"
   shelves, and open DRM-locked purchases in Play Books.
@@ -59,8 +69,8 @@ Without credentials the app is a complete offline EPUB reader.
 cargo test
 ```
 
-45 tests: EPUB parsing, library persistence, Google payloads, OAuth/PKCE, and headless UI
-interaction with a real store.
+53 tests: EPUB/HTML parsing, anchor slicing, library persistence, Google payloads, OAuth/PKCE,
+server imports, and headless UI interaction with a real store.
 
 Headless render checks:
 
@@ -74,15 +84,26 @@ PLAYBOOKS_HOME=target/demo-library PLAYBOOKS_DEMO=1 \
 ## Layout
 
 ```
-crates/playbooks-core/   domain, rbook-backed EPUB engine, Google Books client, OAuth, store
+crates/playbooks-core/   domain, rbook EPUB engine, HTML import, Google Books client, OAuth, store
 crates/playbooks-app/    Rune UI, state, background jobs, tests
 assets/                 Inter, Literata, demo EPUBs
-docs/                   architecture, Google setup, limits, testing
+docs/                   architecture, Google setup, limits, testing, builds
 .skills/rune/           maintained skill for Rune
 .skills/rbook/          maintained skill for EPUB packaging
 .skills/playbooks/      maintained skill for this app
 DESIGN_APP.md           palette, type, layout, interaction
 ```
+
+## Platforms
+
+macOS (Apple Silicon and Intel), Windows x64 and Linux x64 are the desktop targets.
+Release binaries for both Mac architectures and Windows x64 (GNU) were built here. Linux uses
+Docker or the native CI runner, which also builds Windows MSVC. `.github/workflows/build.yml` runs
+tests and release builds on all three native systems.
+
+iOS and web are not targets: the app uses ordinary filesystem paths, native file dialogs and blocking
+HTTP, which those sandboxes do not provide as-is. Build commands and artifact paths:
+[docs/BUILD.md](docs/BUILD.md).
 
 ## Limits
 
@@ -92,5 +113,5 @@ Details: [docs/LIMITS.md](docs/LIMITS.md).
 
 ## Credits
 
-Rune, MIT. rbook, Apache-2.0. Inter and Literata, SIL Open Font License. Demo stories and
+Rune, MIT. rbook, Apache-2.0. html5ever and markup5ever, MIT/Apache-2.0. Inter and Literata, SIL Open Font License. Demo stories and
 art were written for this project. See [THIRD_PARTY.md](THIRD_PARTY.md).

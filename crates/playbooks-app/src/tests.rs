@@ -1,8 +1,10 @@
 //! Headless interaction tests: real view tree, scripted pointer, real store.
 
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::sync::Arc;
 
-use rune::{Env, Runtime};
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 use playbooks_core::books_api::Volume;
 use playbooks_core::model::Location;
@@ -142,6 +144,88 @@ fn finishing_the_last_chapter_marks_the_book() {
 
     assert!(state.progress(&id).finished);
     assert_eq!(state.reader_percent(), 100.0);
+}
+
+#[test]
+fn brightness_steps_down_to_zero() {
+    let (_dir, mut state) = seeded();
+    let id = state.books()[0].id.clone();
+    state.open_reader(id);
+
+    let mut tx = rune::Tx::default();
+    let down = KeyEvent {
+        key: Key::Down,
+        mods: Mods::default(),
+    };
+    assert!(crate::on_key(&mut state, &down, &mut tx));
+    assert_eq!(state.brightness(), 95.0);
+
+    let fine = KeyEvent {
+        key: Key::Down,
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    };
+    assert!(crate::on_key(&mut state, &fine, &mut tx));
+    assert_eq!(state.brightness(), 94.0);
+
+    let mut prefs = state.prefs();
+    prefs.brightness = 8.0;
+    state.store.as_mut().unwrap().set_prefs(prefs).unwrap();
+    assert!(crate::on_key(&mut state, &down, &mut tx));
+    assert_eq!(state.brightness(), 0.0);
+}
+
+#[test]
+fn full_screen_preference_persists() {
+    let (dir, mut state) = seeded();
+    state.set_auto_full_screen(true);
+    assert!(Store::open(dir.path()).unwrap().prefs().auto_full_screen);
+}
+
+#[test]
+fn url_dialog_opens_and_closes() {
+    let (_dir, mut state) = seeded();
+    state.open_url_dialog();
+    let mut rt = runtime(state);
+    assert!(rt.find("url-input").is_some());
+    click(&mut rt, "url-close");
+    assert!(!rt.state.url_open);
+}
+
+#[test]
+fn imports_html_from_a_local_server() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0u8; 1024];
+        let _ = stream.read(&mut request);
+        let body =
+            "<html><head><title>Server Book</title></head><body><h1>One</h1><p>Hello</body></html>";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let mut state = State::new(store);
+    state.url_text = rune::TextEdit::new(format!("http://127.0.0.1:{port}/book.html"));
+    state.import_url();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while state.url_busy && std::time::Instant::now() < deadline {
+        let _ = crate::state::poll(&mut state, 0.0, &mut rune::Tx::default());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    assert!(!state.url_busy, "the server import finished");
+    assert_eq!(state.books().len(), 1);
+    assert_eq!(state.books()[0].title, "Server Book");
 }
 
 #[test]

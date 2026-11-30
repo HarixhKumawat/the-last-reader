@@ -170,6 +170,12 @@ pub struct State {
     pending_download: Option<BookId>,
 
     pub now: f64,
+    pending_full_screen: Option<bool>,
+
+    pub url_open: bool,
+    pub url_text: TextEdit,
+    pub url_busy: bool,
+
     jobs: Jobs,
 }
 
@@ -226,6 +232,10 @@ impl State {
             downloading: None,
             pending_download: None,
             now: 0.0,
+            pending_full_screen: None,
+            url_open: false,
+            url_text: TextEdit::new(""),
+            url_busy: false,
             jobs: Jobs::default(),
         }
     }
@@ -471,6 +481,9 @@ impl State {
         };
 
         let _ = self.store.as_mut().map(|store| store.mark_opened(&id));
+        if self.prefs().auto_full_screen {
+            self.pending_full_screen = Some(true);
+        }
         self.reader_ready = 0;
         self.reader = Some(Reader {
             book: id,
@@ -493,6 +506,7 @@ impl State {
     pub fn close_reader(&mut self) {
         self.save_reader(SaveMode::Force);
         self.reader = None;
+        self.pending_full_screen = Some(false);
     }
 
     /// Persists the reader position. Returns true when a write happened.
@@ -633,6 +647,50 @@ impl State {
         self.save_prefs(prefs);
     }
 
+    pub fn set_auto_full_screen(&mut self, on: bool) {
+        let mut prefs = self.prefs();
+        prefs.auto_full_screen = on;
+        self.save_prefs(prefs);
+    }
+
+    /// App-level dimming. A normal press is five points, ⌘ is one. At the floor, one more
+    /// press takes the rest.
+    pub fn adjust_brightness(&mut self, delta: f32) {
+        let mut prefs = self.prefs();
+        let current = prefs.brightness;
+        let step = match current <= playbooks_core::model::BRIGHTNESS_FLOOR && delta < 0.0 {
+            true => -playbooks_core::model::BRIGHTNESS_FLOOR,
+            false => delta,
+        };
+        prefs.brightness = (current + step).clamp(
+            playbooks_core::model::MIN_BRIGHTNESS,
+            playbooks_core::model::MAX_BRIGHTNESS,
+        );
+        self.save_prefs(prefs);
+    }
+
+    pub fn brightness(&self) -> f32 {
+        self.prefs().brightness
+    }
+
+    pub fn open_url_dialog(&mut self) {
+        self.url_open = true;
+        self.url_busy = false;
+    }
+
+    pub fn close_url_dialog(&mut self) {
+        self.url_open = false;
+    }
+
+    pub fn import_url(&mut self) {
+        let url = self.url_text.text.trim().to_string();
+        if url.is_empty() {
+            return;
+        }
+        self.url_busy = true;
+        self.start_import(ImportInput::Url(url));
+    }
+
     fn save_prefs(&mut self, prefs: ReaderPrefs) {
         if let Some(store) = &mut self.store {
             let _ = store.set_prefs(prefs);
@@ -676,6 +734,20 @@ impl State {
             let imported = match input {
                 ImportInput::Path(path) => store.import_epub(path),
                 ImportInput::Bytes(bytes) => store.import_bytes(bytes),
+                ImportInput::Url(url) => {
+                    let bytes = Net::new()
+                        .get(&url, None)
+                        .map_err(|error| error.to_string())?;
+                    let epub = match bytes.starts_with(b"PK") {
+                        true => bytes,
+                        false => playbooks_core::html_import::epub_from_html(
+                            &String::from_utf8_lossy(&bytes),
+                            &url,
+                        )
+                        .map_err(|error| error.to_string())?,
+                    };
+                    store.import_bytes(epub)
+                }
             };
             imported
                 .map(|imported| imported.id)
@@ -850,6 +922,7 @@ struct CoverImage {
 enum ImportInput {
     Path(PathBuf),
     Bytes(Vec<u8>),
+    Url(String),
 }
 
 fn sync_library(
@@ -969,11 +1042,13 @@ pub fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
 
     if let Some(result) = state.jobs.import.take() {
         state.import_busy = false;
+        state.url_busy = false;
         changed = true;
         match result {
             Ok(id) => {
                 state.reload();
                 state.detail = Some(id);
+                state.url_open = false;
                 state.covers.clear();
                 state.covers_ready.clear();
                 state.toast("Book imported.");

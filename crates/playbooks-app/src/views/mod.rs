@@ -1,4 +1,5 @@
 pub mod detail;
+pub mod import_url;
 pub mod library;
 pub mod reader;
 pub mod search;

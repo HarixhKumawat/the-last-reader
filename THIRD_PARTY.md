@@ -1,5 +1,10 @@
 # Third-party notices
 
+## html5ever and markup5ever
+
+HTML5 parsing and reference DOM, https://github.com/servo/html5ever,
+MIT OR Apache-2.0.
+
 ## Rune
 
 UI framework, https://github.com/anomalyco/rune, MIT.

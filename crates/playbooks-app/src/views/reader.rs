@@ -8,11 +8,12 @@ use playbooks_core::model::ReaderTheme;
 
 use crate::components;
 use crate::state::State;
-use crate::theme::{self, Palette, Paper, READING_FAMILY, radius};
+use crate::theme::{self, Palette, Paper, READING_FAMILY, TITLEBAR_INSET, radius};
 
 const COLUMN: f32 = 660.0;
+const TOP_BAR: f32 = 58.0;
 
-pub fn view(state: &State, _cx: &mut Cx<State>) -> El {
+pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     let Some(reader) = &state.reader else {
         return el();
     };
@@ -21,9 +22,15 @@ pub fn view(state: &State, _cx: &mut Cx<State>) -> El {
     let ui = theme::palette(matches!(prefs.theme, ReaderTheme::Dark));
     let percent = state.reader_percent();
 
+    let brightness = state.brightness();
+    let inset = match cx.is_full_screen() {
+        true => 0.0,
+        false => TITLEBAR_INSET,
+    };
     let top = row()
         .w_full()
-        .h(58.0)
+        .h(TOP_BAR + inset)
+        .pt(inset)
         .px(20.0)
         .gap(12.0)
         .center_y()
@@ -40,11 +47,13 @@ pub fn view(state: &State, _cx: &mut Cx<State>) -> El {
         .child(
             col()
                 .gap(0.0)
+                .min_w(0.0)
                 .child(
                     text(reader.title.clone())
                         .font(theme::UI_MEDIUM)
                         .color(paper.text)
                         .max_lines(1)
+                        .max_w(360.0)
                         .truncate(),
                 )
                 .child(
@@ -87,7 +96,13 @@ pub fn view(state: &State, _cx: &mut Cx<State>) -> El {
         .child(aa_button(reader.prefs_open, &paper));
 
     let scroll = reader.scroll.clone();
-    let mut column = col().w(COLUMN).pt(48.0).pb(120.0).gap(0.0);
+    let mut column = col()
+        .w_full()
+        .max_w(COLUMN)
+        .px(24.0)
+        .pt(48.0)
+        .pb(120.0)
+        .gap(0.0);
     for block in &reader.blocks {
         column = column.child(block_el(
             block,
@@ -103,6 +118,7 @@ pub fn view(state: &State, _cx: &mut Cx<State>) -> El {
         .w_full()
         .grow(1.0)
         .shrink()
+        .min_w(0.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .on_scroll_offset(move |pos: ScrollPos| {
@@ -134,6 +150,11 @@ pub fn view(state: &State, _cx: &mut Cx<State>) -> El {
                         .w(44.0),
                 )
                 .child(
+                    text(format!("Light {:.0}%", brightness))
+                        .font(theme::UI_SMALL)
+                        .color(paper.muted),
+                )
+                .child(
                     text(reader.chapter_title().to_string())
                         .font(theme::UI_SMALL)
                         .color(paper.muted)
@@ -163,21 +184,32 @@ pub fn view(state: &State, _cx: &mut Cx<State>) -> El {
                 )),
         );
 
+    let mut middle = row().w_full().grow(1.0).min_h(0.0);
+    if reader.toc_open {
+        middle = middle.child(toc_panel(state, &paper, &ui));
+    }
+    middle = middle.child(body);
+
     let mut root = col()
         .w_full()
         .h_full()
         .fill(paper.bg)
         .child(top)
-        .child(body)
+        .child(middle)
         .child(footer);
 
     if reader.prefs_open {
-        root = root.child(prefs_panel(state, &paper, &ui));
+        root = root.child(prefs_panel(state, &paper, &ui, inset));
     }
 
-    if reader.toc_open {
-        root = root.child(toc_scrim());
-        root = root.child(toc_drawer(state, &paper, &ui));
+    // App-level brightness, since desktop platforms do not expose a per-window screen level.
+    let dim = (100.0 - brightness) / 100.0 * playbooks_core::model::BRIGHTNESS_DIM;
+    if dim > 0.001 {
+        root = root.child(
+            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .fill(Color::BLACK.alpha(dim))
+                .inert(),
+        );
     }
 
     root
@@ -320,7 +352,7 @@ fn spans_for(spans: &[playbooks_core::epub::InlineSpan]) -> Vec<Span> {
         .collect()
 }
 
-fn prefs_panel(state: &State, paper: &Paper, ui: &Palette) -> El {
+fn prefs_panel(state: &State, paper: &Paper, ui: &Palette, inset: f32) -> El {
     let prefs = state.prefs();
     let size = prefs.font_size.round() as u32;
 
@@ -377,7 +409,7 @@ fn prefs_panel(state: &State, paper: &Paper, ui: &Palette) -> El {
     }
 
     col()
-        .pin(None, Some(66.0), Some(20.0), None)
+        .pin(None, Some(66.0 + inset), Some(20.0), None)
         .w(292.0)
         .padding(18.0)
         .gap(14.0)
@@ -454,6 +486,45 @@ fn prefs_panel(state: &State, paper: &Paper, ui: &Palette) -> El {
                 .w_full()
                 .justify_between()
                 .center_y()
+                .child(text("Brightness").font(theme::UI_SMALL).color(paper.muted))
+                .child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(components::icon_button(
+                            "reader-bright-down",
+                            components::I_MINUS,
+                            "Dim",
+                            14.0,
+                            ui,
+                            |state: &mut State| {
+                                state.adjust_brightness(-playbooks_core::model::BRIGHTNESS_STEP)
+                            },
+                        ))
+                        .child(
+                            text(format!("{:.0}%", state.brightness()))
+                                .font(theme::UI_MEDIUM)
+                                .color(paper.text)
+                                .w(40.0)
+                                .center(),
+                        )
+                        .child(components::icon_button(
+                            "reader-bright-up",
+                            components::I_PLUS,
+                            "Brighten",
+                            14.0,
+                            ui,
+                            |state: &mut State| {
+                                state.adjust_brightness(playbooks_core::model::BRIGHTNESS_STEP)
+                            },
+                        )),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
                 .child(text("Line height").font(theme::UI_SMALL).color(paper.muted))
                 .child(heights),
         )
@@ -467,17 +538,7 @@ fn prefs_panel(state: &State, paper: &Paper, ui: &Palette) -> El {
         )
 }
 
-fn toc_scrim() -> El {
-    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(Color::BLACK.alpha(0.32))
-        .modal(true, |state: &mut State| {
-            if let Some(reader) = &mut state.reader {
-                reader.toc_open = false;
-            }
-        })
-}
-
-fn toc_drawer(state: &State, paper: &Paper, ui: &Palette) -> El {
+fn toc_panel(state: &State, paper: &Paper, ui: &Palette) -> El {
     let Some(reader) = &state.reader else {
         return el();
     };
@@ -499,6 +560,7 @@ fn toc_drawer(state: &State, paper: &Paper, ui: &Palette) -> El {
                 .hover_fill(paper.rule)
                 .cursor(rune::Cursor::Pointer)
                 .role("link")
+                .focusable(true)
                 .label(chapter.title.clone())
                 .on_press(move |state: &mut State| state.jump_to_chapter(index))
                 .child(
@@ -518,15 +580,17 @@ fn toc_drawer(state: &State, paper: &Paper, ui: &Palette) -> El {
     }
 
     col()
-        .pin(Some(0.0), Some(0.0), None, Some(0.0))
-        .w(320.0)
+        .key("reader-toc-panel")
+        .w_frac(0.34)
+        .min_w(260.0)
+        .max_w(320.0)
+        .h_full()
         .px(16.0)
-        .pt(24.0)
+        .pt(18.0)
         .pb(16.0)
         .gap(14.0)
         .fill(paper.chrome)
         .border_sides([0.0, 0.0, 1.0, 0.0], paper.rule)
-        .shadow(18.0, 44.0, Color::BLACK.alpha(0.3))
         .child(
             row()
                 .w_full()

@@ -33,6 +33,9 @@ Free catalog EPUBs without `acsTokenLink` download and read normally.
 - Complex CSS is ignored: floats, absolute positioning, multi-column, custom fonts.
 - SVG images are decoded when possible; SVG **text** is not rendered by Rune's decoder.
 - MathML and footnotes are read as plain text.
+- Line-broken OCR conversions are merged into readable paragraphs with a heuristic. It can merge
+  poetry or deliberately short paragraphs in badly converted files.
+- Remote HTML imports keep text and headings but do not fetch remote images.
 
 ## Reading scope
 
@@ -57,9 +60,11 @@ Free catalog EPUBs without `acsTokenLink` download and read normally.
 
 ## Platform
 
-- Primary target is macOS (Apple Silicon, Metal). Windows and Linux are supported by Rune but were
-  not exercised here.
+- Primary target is macOS (Apple Silicon, Metal); Intel macOS compiles. Linux x64 and Windows x64
+  build on native CI runners. No iOS, Android or web target.
 - System dark mode chooses the UI palette. Reader paper is independent.
+- Brightness dims the app, not the display. A monitor's own brightness keys still control the panel.
+- Full screen is requested when a book opens only if enabled in Settings; closing the reader exits it.
 - Native file dialogs use Rune's `native-file-dialog` feature; drag and drop is a fallback.
 
 ## Data

@@ -21,6 +21,10 @@ pub mod radius {
 }
 
 pub const SIDEBAR_WIDTH: f32 = 236.0;
+
+/// macOS draws traffic lights over a full-size content view. Readers that start at x=0 must
+/// leave this band clear.
+pub const TITLEBAR_INSET: f32 = if cfg!(target_os = "macos") { 28.0 } else { 0.0 };
 pub const COVER_W: f32 = 152.0;
 pub const COVER_H: f32 = 228.0;
 
