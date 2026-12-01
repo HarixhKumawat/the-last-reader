@@ -31,6 +31,7 @@ pub const I_FOLDER: &str =
     "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z";
 pub const I_FILE: &str = "M7 3h7l4 4v14H7z M14 3v4h4";
 pub const I_CLOUD: &str = "M7 18a4 4 0 0 1 .6-8A6 6 0 0 1 19 11a3.5 3.5 0 0 1-.5 7";
+pub const I_NOTES: &str = "M6 3h12v18l-6-4-6 4z M9 8h6 M9 12h6";
 
 const I_BOOKMARK: &str = "M6 3h12v18l-6-4-6 4z";
 

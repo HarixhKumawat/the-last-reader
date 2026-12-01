@@ -1,12 +1,15 @@
 //! The reading surface: paper, prose, contents drawer and type controls.
 
 use rune::tok::TextStyle;
-use rune::{Color, Cx, El, ScrollPos, ScrollSpec, Span, SurfaceFit, col, el, row, text};
+use rune::{
+    Color, Cx, El, ScrollPos, ScrollSpec, Span, SurfaceFit, TextHighlight, col, el, row, text,
+    text_input,
+};
 
 use the_last_reader_core::epub::{Block, TextKind};
-use the_last_reader_core::model::ReaderTheme;
+use the_last_reader_core::model::{HighlightColor, ReaderTheme};
 
-use crate::components;
+use crate::components::{self, Kind};
 use crate::state::State;
 use crate::theme::{self, Palette, Paper, READING_FAMILY, TITLEBAR_INSET, radius};
 
@@ -81,6 +84,14 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             |state: &mut State| state.reader_next(),
         ))
         .child(components::icon_button(
+            "reader-notes",
+            components::I_NOTES,
+            "Notes",
+            17.0,
+            &ui,
+            |state: &mut State| state.toggle_notes(),
+        ))
+        .child(components::icon_button(
             "reader-toc",
             components::I_LIST,
             "Contents",
@@ -89,6 +100,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             |state: &mut State| {
                 if let Some(reader) = &mut state.reader {
                     reader.toc_open = !reader.toc_open;
+                    reader.notes_open = false;
                     reader.prefs_open = false;
                 }
             },
@@ -102,14 +114,18 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         .px(24.0)
         .pt(48.0)
         .pb(120.0)
-        .gap(0.0);
-    for block in &reader.blocks {
+        .gap(0.0)
+        .selection_group(true)
+        .on_selection_change(|state: &mut State, change, _| state.selection_changed(change));
+    for (index, block) in reader.blocks.iter().enumerate() {
         column = column.child(block_el(
+            index,
             block,
             state,
             &paper,
             prefs.font_size,
             prefs.line_height,
+            marks_for(state, index, prefs.theme),
         ));
     }
 
@@ -189,6 +205,9 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         middle = middle.child(toc_panel(state, &paper, &ui));
     }
     middle = middle.child(body);
+    if reader.notes_open {
+        middle = middle.child(notes_panel(state, &paper, &ui));
+    }
 
     let mut root = col()
         .w_full()
@@ -200,6 +219,21 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
 
     if reader.prefs_open {
         root = root.child(prefs_panel(state, &paper, &ui, inset));
+    }
+
+    if state.selection.is_some() {
+        let rects = cx.selection_rects();
+        if let Some(toolbar) = selection_toolbar(state, &paper, &ui, &rects, inset) {
+            root = root.child(toolbar);
+        }
+    }
+
+    if let Some(editor) = note_editor(state, &paper, &ui) {
+        root = root.child(editor);
+    }
+
+    if state.dictionary_open {
+        root = root.child(dictionary_panel(state, &paper, &ui));
     }
 
     // App-level brightness, since desktop platforms do not expose a per-window screen level.
@@ -234,11 +268,20 @@ fn aa_button(open: bool, paper: &Paper) -> El {
             if let Some(reader) = &mut state.reader {
                 reader.prefs_open = !reader.prefs_open;
                 reader.toc_open = false;
+                reader.notes_open = false;
             }
         })
 }
 
-fn block_el(block: &Block, state: &State, paper: &Paper, size: f32, line_height: f32) -> El {
+fn block_el(
+    index: usize,
+    block: &Block,
+    state: &State,
+    paper: &Paper,
+    size: f32,
+    line_height: f32,
+    marks: Vec<TextHighlight>,
+) -> El {
     match block {
         Block::Heading {
             level,
@@ -255,6 +298,7 @@ fn block_el(block: &Block, state: &State, paper: &Paper, size: f32, line_height:
                 .family(READING_FAMILY)
                 .lh(heading * 1.2);
             text(body.clone())
+                .key(format!("block-{index}"))
                 .font(style)
                 .color(paper.text)
                 .w_full()
@@ -262,6 +306,8 @@ fn block_el(block: &Block, state: &State, paper: &Paper, size: f32, line_height:
                 .pt(size * 1.2)
                 .pb(size * 0.45)
                 .spans(spans_for(spans))
+                .text_highlights(marks)
+                .selectable(true)
         }
         Block::Paragraph {
             kind,
@@ -276,6 +322,7 @@ fn block_el(block: &Block, state: &State, paper: &Paper, size: f32, line_height:
                 _ => theme::prose(size, line_height),
             };
             let body_el = text(body.clone())
+                .key(format!("block-{index}"))
                 .font(style)
                 .color(match kind {
                     TextKind::Quote => paper.muted,
@@ -283,7 +330,9 @@ fn block_el(block: &Block, state: &State, paper: &Paper, size: f32, line_height:
                 })
                 .w_full()
                 .wrap()
-                .spans(spans_for(spans));
+                .spans(spans_for(spans))
+                .text_highlights(marks)
+                .selectable(true);
 
             match kind {
                 TextKind::Quote => row()
@@ -350,6 +399,479 @@ fn spans_for(spans: &[the_last_reader_core::epub::InlineSpan]) -> Vec<Span> {
             out
         })
         .collect()
+}
+
+fn marks_for(state: &State, block: usize, theme: ReaderTheme) -> Vec<TextHighlight> {
+    let Some(reader) = &state.reader else {
+        return Vec::new();
+    };
+    state
+        .highlights()
+        .iter()
+        .filter(|highlight| highlight.chapter == reader.index && highlight.block == block)
+        .filter(|highlight| highlight.start < highlight.end)
+        .map(|highlight| {
+            TextHighlight::new(
+                highlight.start..highlight.end,
+                crate::theme::highlight(highlight.color, theme),
+            )
+        })
+        .collect()
+}
+
+const TOOLBAR_W: f32 = 318.0;
+const NOTE_PANEL_W: f32 = 310.0;
+
+fn selection_toolbar(
+    state: &State,
+    paper: &Paper,
+    ui: &Palette,
+    rects: &[[f32; 4]],
+    inset: f32,
+) -> Option<El> {
+    let first = rects.first()?;
+    let left = (first[0] + first[2] / 2.0 - TOOLBAR_W / 2.0).max(12.0);
+    let top = (first[1] - 46.0).max(TOP_BAR + inset + 6.0);
+    let theme = state.prefs().theme;
+
+    let mut colors = row().gap(6.0).center_y();
+    for color in [
+        HighlightColor::Gold,
+        HighlightColor::Rose,
+        HighlightColor::Sage,
+        HighlightColor::Sky,
+    ] {
+        colors = colors.child(
+            el().key(format!("mark-{color:?}"))
+                .size(20.0, 20.0)
+                .radius(10.0)
+                .fill(crate::theme::highlight(color, theme))
+                .border(1.0, paper.rule)
+                .cursor(rune::Cursor::Pointer)
+                .role("button")
+                .label(format!("Highlight {color:?}"))
+                .on_press_tx(move |state: &mut State, tx| state.highlight_selection(color, tx)),
+        );
+    }
+
+    Some(
+        el().pin(Some(left), Some(top), None, None)
+            .key("selection-toolbar")
+            .w(TOOLBAR_W)
+            .h(38.0)
+            .px(8.0)
+            .gap(6.0)
+            .center_y()
+            .radius(radius::MD)
+            .fill(paper.chrome)
+            .border(1.0, paper.rule)
+            .shadow(12.0, 28.0, Color::BLACK.alpha(0.18))
+            .keeps_text_selection()
+            .child(colors)
+            .child(el().w(1.0).h(20.0).fill(paper.rule))
+            .child(
+                components::button_tx(
+                    "selection-note",
+                    "Note",
+                    Kind::Quiet,
+                    ui,
+                    |state: &mut State, tx| state.note_selection(tx),
+                )
+                .h(30.0)
+                .px(8.0)
+                .keeps_text_selection(),
+            )
+            .child(
+                components::button_tx(
+                    "selection-define",
+                    "Define",
+                    Kind::Quiet,
+                    ui,
+                    |state: &mut State, tx| state.define_selection(tx),
+                )
+                .h(30.0)
+                .px(8.0)
+                .keeps_text_selection(),
+            ),
+    )
+}
+
+fn notes_panel(state: &State, paper: &Paper, ui: &Palette) -> El {
+    let Some(reader) = &state.reader else {
+        return el();
+    };
+    let highlights = state.highlights();
+
+    let mut list = col().w_full().gap(10.0);
+    if highlights.is_empty() {
+        list = list.child(
+            text("Select a passage, then choose a colour or add a note.")
+                .font(theme::UI_SMALL)
+                .color(paper.muted)
+                .wrap(),
+        );
+    }
+
+    for (index, highlight) in highlights.iter().enumerate() {
+        let chapter = reader
+            .chapters
+            .get(highlight.chapter)
+            .map(|chapter| chapter.title.clone())
+            .unwrap_or_else(|| format!("Chapter {}", highlight.chapter + 1));
+        let tint = crate::theme::highlight(highlight.color, state.prefs().theme);
+        let mut card = col()
+            .key(format!("note-card-{index}"))
+            .w_full()
+            .padding(10.0)
+            .gap(6.0)
+            .radius(radius::SM)
+            .fill(paper.bg)
+            .border(1.0, paper.rule)
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(el().w(3.0).h(30.0).radius(2.0).fill(tint))
+                    .child(
+                        text(chapter)
+                            .font(theme::UI_SMALL)
+                            .color(paper.muted)
+                            .max_lines(1)
+                            .truncate()
+                            .grow(1.0),
+                    )
+                    .child(components::icon_button(
+                        format!("note-delete-{index}"),
+                        components::I_CLOSE,
+                        "Remove highlight",
+                        12.0,
+                        ui,
+                        move |state: &mut State| state.remove_highlight(index),
+                    )),
+            )
+            .child(
+                text(highlight.text.clone())
+                    .font(theme::prose(13.5, 1.45))
+                    .color(paper.text)
+                    .max_lines(3)
+                    .wrap(),
+            );
+
+        if !highlight.note.is_empty() {
+            card = card.child(
+                text(highlight.note.clone())
+                    .font(theme::UI_SMALL)
+                    .color(paper.muted)
+                    .max_lines(3)
+                    .wrap(),
+            );
+        }
+
+        card = card.child(
+            row()
+                .gap(6.0)
+                .child(
+                    el().key(format!("note-go-{index}"))
+                        .h(24.0)
+                        .px(6.0)
+                        .radius(4.0)
+                        .center()
+                        .cursor(rune::Cursor::Pointer)
+                        .role("button")
+                        .label(format!("Go to highlight {index}"))
+                        .on_press(move |state: &mut State| state.jump_to_highlight(index))
+                        .child(text("Go").font(theme::UI_SMALL).color(paper.text)),
+                )
+                .child(
+                    el().key(format!("note-edit-{index}"))
+                        .h(24.0)
+                        .px(6.0)
+                        .radius(4.0)
+                        .center()
+                        .cursor(rune::Cursor::Pointer)
+                        .role("button")
+                        .label(format!("Edit note {index}"))
+                        .on_press(move |state: &mut State| state.open_note(index))
+                        .child(
+                            text(match highlight.note.is_empty() {
+                                true => "Add note",
+                                false => "Edit note",
+                            })
+                            .font(theme::UI_SMALL)
+                            .color(paper.text),
+                        ),
+                ),
+        );
+
+        list = list.child(card);
+    }
+
+    col()
+        .key("reader-notes-panel")
+        .w(NOTE_PANEL_W)
+        .h_full()
+        .px(16.0)
+        .pt(18.0)
+        .pb(16.0)
+        .gap(12.0)
+        .fill(paper.chrome)
+        .border_sides([1.0, 0.0, 0.0, 0.0], paper.rule)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(text("Notes").font(theme::serif(22.0)).color(paper.text))
+                .child(components::icon_button(
+                    "notes-close",
+                    components::I_CLOSE,
+                    "Close notes",
+                    14.0,
+                    ui,
+                    |state: &mut State| state.toggle_notes(),
+                )),
+        )
+        .child(
+            text(match highlights.len() {
+                1 => "1 highlight".to_string(),
+                count => format!("{count} highlights"),
+            })
+            .font(theme::UI_SMALL)
+            .color(paper.muted),
+        )
+        .child(
+            col()
+                .key("notes-scroll")
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(list),
+        )
+}
+
+fn note_editor(state: &State, paper: &Paper, ui: &Palette) -> Option<El> {
+    let edit = state.note_edit.as_ref()?;
+    let chapter = state
+        .reader
+        .as_ref()
+        .and_then(|reader| reader.chapters.get(edit.chapter))
+        .map(|chapter| chapter.title.clone())
+        .unwrap_or_else(|| format!("Chapter {}", edit.chapter + 1));
+    let field = text_input(&edit.draft, theme::prose(14.0, 1.5))
+        .key("note-input")
+        .label("Note")
+        .placeholder("What did this passage make you think?", paper.muted)
+        .color(paper.text)
+        .w_full()
+        .h(120.0)
+        .padding(10.0)
+        .radius(radius::SM)
+        .fill(paper.bg)
+        .border(1.0, paper.rule)
+        .on_edit(|state: &mut State| {
+            &mut state.note_edit.as_mut().expect("note editor is open").draft
+        });
+
+    let card = col()
+        .key("note-editor")
+        .w_full()
+        .max_w(520.0)
+        .padding(24.0)
+        .gap(12.0)
+        .radius(radius::LG)
+        .fill(paper.chrome)
+        .border(1.0, paper.rule)
+        .shadow(24.0, 70.0, Color::BLACK.alpha(0.28))
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(text("Note").font(theme::serif(24.0)).color(paper.text))
+                .child(components::icon_button(
+                    "note-cancel-x",
+                    components::I_CLOSE,
+                    "Close note",
+                    14.0,
+                    ui,
+                    |state: &mut State| state.close_note(),
+                )),
+        )
+        .child(text(chapter).font(theme::OVERLINE).color(paper.muted))
+        .child(
+            text(edit.excerpt.clone())
+                .font(theme::prose(14.0, 1.5).italic())
+                .color(paper.muted)
+                .max_lines(3)
+                .wrap(),
+        )
+        .child(field)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(components::button(
+                    "note-delete",
+                    "Delete highlight",
+                    Kind::Quiet,
+                    ui,
+                    |state: &mut State| {
+                        let index = state.note_edit.as_ref().map(|edit| edit.index);
+                        if let Some(index) = index {
+                            state.remove_highlight(index);
+                        }
+                    },
+                ))
+                .child(
+                    row()
+                        .gap(8.0)
+                        .child(components::button(
+                            "note-cancel",
+                            "Cancel",
+                            Kind::Outline,
+                            ui,
+                            |state: &mut State| state.close_note(),
+                        ))
+                        .child(components::button(
+                            "note-save",
+                            "Save note",
+                            Kind::Primary,
+                            ui,
+                            |state: &mut State| state.save_note(),
+                        )),
+                ),
+        );
+
+    Some(
+        el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(ui.scrim)
+            .center()
+            .modal(true, |state: &mut State| state.close_note())
+            .child(card),
+    )
+}
+
+fn dictionary_panel(state: &State, paper: &Paper, ui: &Palette) -> El {
+    let body = match (
+        &state.dictionary_busy,
+        &state.dictionary_error,
+        &state.dictionary_entry,
+    ) {
+        (true, _, _) => components::spinner("Looking up…", ui),
+        (false, Some(error), _) => col()
+            .gap(6.0)
+            .child(text("Not found.").font(theme::UI_MEDIUM).color(paper.text))
+            .child(
+                text(error.clone())
+                    .font(theme::UI_SMALL)
+                    .color(paper.muted)
+                    .max_lines(3)
+                    .wrap(),
+            ),
+        (false, None, Some(entry)) => {
+            let mut definitions = col().w_full().gap(8.0);
+            for (index, sense) in entry.senses.iter().enumerate() {
+                definitions = definitions.child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .child(
+                            text(format!("{}", index + 1))
+                                .font(theme::UI_SMALL)
+                                .color(paper.muted)
+                                .w(14.0),
+                        )
+                        .child(
+                            text(sense.clone())
+                                .font(theme::UI_SMALL)
+                                .color(paper.text)
+                                .wrap()
+                                .grow(1.0),
+                        ),
+                );
+            }
+
+            let mut content = col().w_full().gap(6.0).child(
+                text(entry.word.clone())
+                    .font(theme::serif(26.0))
+                    .color(paper.text),
+            );
+            if let Some(phonetic) = &entry.phonetic {
+                content = content.child(
+                    text(phonetic.clone())
+                        .font(theme::UI_SMALL)
+                        .color(paper.muted),
+                );
+            }
+            if let Some(kind) = &entry.part_of_speech {
+                content =
+                    content.child(text(kind.clone()).font(theme::OVERLINE).color(paper.muted));
+            }
+            content = content.child(
+                col()
+                    .w_full()
+                    .max_h(260.0)
+                    .scroll(ScrollSpec::default())
+                    .child(definitions),
+            );
+            if let Some(example) = &entry.example {
+                content = content.child(
+                    text(format!("\u{201c}{example}\u{201d}"))
+                        .font(theme::prose(12.5, 1.5).italic())
+                        .color(paper.muted)
+                        .wrap(),
+                );
+            }
+            if let Some(etymology) = &entry.etymology {
+                content = content.child(
+                    text(etymology.clone())
+                        .font(theme::UI_SMALL)
+                        .color(paper.muted)
+                        .max_lines(3)
+                        .wrap(),
+                );
+            }
+            content.child(
+                text(entry.source.clone())
+                    .font(theme::UI_SMALL)
+                    .color(paper.muted),
+            )
+        }
+        _ => text("Select a word to define.")
+            .font(theme::UI_SMALL)
+            .color(paper.muted),
+    };
+
+    col()
+        .key("dictionary-panel")
+        .pin(None, None, Some(24.0), Some(76.0))
+        .w(380.0)
+        .padding(18.0)
+        .gap(8.0)
+        .radius(radius::LG)
+        .fill(paper.chrome)
+        .border(1.0, paper.rule)
+        .shadow(18.0, 44.0, Color::BLACK.alpha(0.24))
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(text("Dictionary").font(theme::OVERLINE).color(paper.muted))
+                .child(components::icon_button(
+                    "dictionary-close",
+                    components::I_CLOSE,
+                    "Close dictionary",
+                    14.0,
+                    ui,
+                    |state: &mut State| state.close_dictionary(),
+                )),
+        )
+        .child(body)
 }
 
 fn prefs_panel(state: &State, paper: &Paper, ui: &Palette, inset: f32) -> El {

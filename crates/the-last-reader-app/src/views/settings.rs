@@ -41,6 +41,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     content = content
         .child(reading_card(state, &p))
         .child(google_card(state, &p))
+        .child(dictionary_card(state, &p))
         .child(library_card(state, &p))
         .child(about_card(&p));
 
@@ -363,42 +364,50 @@ fn google_card(state: &State, p: &theme::Palette) -> El {
             row()
                 .w_full()
                 .gap(space::MD)
-                .child(field(
-                    "API key",
-                    "Your own quota; search fails without one",
-                    text_input(&config.api_key, theme::UI)
-                        .key("api-key")
-                        .label("Google Books API key")
-                        .placeholder("AIza…", p.faint)
-                        .color(p.text)
-                        .single_line()
-                        .align_y(Align::Center)
-                        .h(36.0)
-                        .px(10.0)
-                        .radius(radius::SM)
-                        .fill(p.bg)
-                        .border(1.0, p.border)
-                        .on_edit(|state: &mut State| &mut state.settings.api_key),
-                    p,
-                ))
-                .child(field(
-                    "Redirect port",
-                    "Must match the OAuth client",
-                    text_input(&config.port, theme::UI)
-                        .key("oauth-port")
-                        .label("OAuth redirect port")
-                        .color(p.text)
-                        .single_line()
-                        .align_y(Align::Center)
-                        .h(36.0)
-                        .px(10.0)
-                        .radius(radius::SM)
-                        .fill(p.bg)
-                        .border(1.0, p.border)
-                        .w(110.0)
-                        .on_edit(|state: &mut State| &mut state.settings.port),
-                    p,
-                )),
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(field(
+                            "API key",
+                            "Your own quota; search fails without one",
+                            text_input(&config.api_key, theme::UI)
+                                .key("api-key")
+                                .label("Google Books API key")
+                                .placeholder("AIza…", p.faint)
+                                .color(p.text)
+                                .single_line()
+                                .align_y(Align::Center)
+                                .h(36.0)
+                                .px(10.0)
+                                .radius(radius::SM)
+                                .fill(p.bg)
+                                .border(1.0, p.border)
+                                .on_edit(|state: &mut State| &mut state.settings.api_key),
+                            p,
+                        )),
+                )
+                .child(
+                    col()
+                        .w(170.0)
+                        .child(field(
+                            "Redirect port",
+                            "Must match the OAuth client",
+                            text_input(&config.port, theme::UI)
+                                .key("oauth-port")
+                                .label("OAuth redirect port")
+                                .color(p.text)
+                                .single_line()
+                                .align_y(Align::Center)
+                                .h(36.0)
+                                .px(10.0)
+                                .radius(radius::SM)
+                                .fill(p.bg)
+                                .border(1.0, p.border)
+                                .on_edit(|state: &mut State| &mut state.settings.port),
+                            p,
+                        )),
+                ),
         )
         .child(
             text(format!("Redirect URI: {}", config.config().redirect_uri()))
@@ -407,6 +416,54 @@ fn google_card(state: &State, p: &theme::Palette) -> El {
         )
         .child(el().h(2.0))
         .child(buttons)
+}
+
+fn dictionary_card(state: &State, p: &theme::Palette) -> El {
+    let config = &state.settings;
+    card("dictionary", "Dictionary", p)
+        .child(
+            text("Define looks up the first word of a selection. A Merriam-Webster key is optional; without one, the keyless dictionaryapi.dev answers. Merriam-Webster's free key allows 1,000 lookups a day for non-commercial use.")
+                .font(theme::UI_SMALL)
+                .color(p.muted)
+                .max_lines(4)
+                .wrap()
+                .w_full(),
+        )
+        .child(field(
+            "Merriam-Webster key",
+            "Free at dictionaryapi.com",
+            text_input(&config.merriam_key, theme::UI)
+                .key("merriam-key")
+                .label("Merriam-Webster API key")
+                .placeholder("Optional", p.faint)
+                .color(p.text)
+                .single_line()
+                .align_y(Align::Center)
+                .h(36.0)
+                .px(10.0)
+                .radius(radius::SM)
+                .fill(p.bg)
+                .border(1.0, p.border)
+                .on_edit(|state: &mut State| &mut state.settings.merriam_key),
+            p,
+        ))
+        .child(
+            row()
+                .gap(space::SM)
+                .center_y()
+                .child(components::button(
+                    "dictionary-save",
+                    "Save key",
+                    Kind::Outline,
+                    p,
+                    |state: &mut State| state.save_settings(),
+                ))
+                .child(
+                    text("Collegiate Dictionary")
+                        .font(theme::UI_SMALL)
+                        .color(p.faint),
+                ),
+        )
 }
 
 fn library_card(state: &State, p: &theme::Palette) -> El {
@@ -470,7 +527,9 @@ fn about_card(p: &theme::Palette) -> El {
         .child(setting_row(
             "The Last Reader",
             "Local-first EPUB reader",
-            text("v0.1.0").font(theme::UI_SMALL).color(p.faint),
+            text(format!("v{}", env!("CARGO_PKG_VERSION")))
+                .font(theme::UI_SMALL)
+                .color(p.faint),
             p,
         ))
         .child(setting_row(

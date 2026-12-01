@@ -46,7 +46,12 @@ open_reader(id) ──▶ Store::file_path ──▶ Epub::open
 ```
 
 `Epub` wraps `rbook::Epub`, which owns the archive and parses EPUB 2 and 3. Chapter bodies parse
-on demand, which keeps a 2,000-chapter book cheap to open.
+on demand, which keeps a 2,000-chapter book cheap to open. An unzipped EPUB folder is packed into a
+normal archive at import, so the library stores one `.epub` either way.
+
+```text
+folder/META-INF/container.xml ──▶ epub::pack_directory ──▶ deterministic ZIP ──▶ .epub
+```
 
 ## Chapter structure
 
@@ -138,10 +143,36 @@ progress behave identically.
 ## Reader chrome
 
 - Top bar reserves a macOS traffic-light band (`TITLEBAR_INSET`), or zero in full screen.
-- Contents is an in-flow 300 pt panel. It shrinks the reading column instead of covering it.
+- Contents is an in-flow 300 pt panel on the left. Notes is a 310 pt panel on the right. Both
+  shrink the reading column instead of covering it.
 - Brightness is an app-level black overlay above the reader: 0–100 in prefs, 5 pt steps,
   1 pt with ⌘, and a 10-point jump at the floor. Desktop OS brightness is not exposed portably.
 - Full screen follows `ReaderPrefs::auto_full_screen`; opening requests it, closing exits.
+
+## Annotations and dictionary
+
+```
+selectable text ──▶ TextSelection { key: "block-N", byte range }
+                              │ release (not while dragging)
+                              ▼
+                    Selection { chapter, block, range }
+                              │ colour dot / Note
+                              ▼
+                    library.json annotations
+                              │
+                    TextHighlight on each block
+```
+
+- Each paragraph text carries a `block-<index>` key. The selection group maps a Rune
+  `SelectedText` back to that block; byte ranges are validated against the block's text before
+  a highlight is stored.
+- A selection spanning paragraphs becomes one highlight per block. A note attaches to the first.
+- Marks paint behind the text with `TextHighlight`; they never split runs or reflow prose.
+- The Notes panel is the index: chapter label, excerpt, note, Go and Edit. Go jumps to the
+  chapter and estimates the block's scroll fraction.
+- Define takes the first word of the selection. `dictionary::lookup` tries Merriam-Webster when a
+  key is configured, then falls back to `dictionaryapi.dev`. Replies flatten to `Definition`
+  (phonetic, part of speech, senses, example, etymology, source).
 
 ## Progress
 
@@ -208,13 +239,13 @@ finished result, mutates `State` or the store, and returns `true` when a repaint
 keeps blocking HTTP and file parsing off the UI thread, and makes stale answers impossible.
 
 Jobs: import, catalog search, sign-in, shelf sync, EPUB download, cover fetch, connector sign-in,
-source listing, remote EPUB download.
+source listing, remote EPUB download, dictionary lookup.
 
 ## Files
 
 ```
 <data>/The Last Reader/
-  library.json    version, books, progress, prefs, Google and connector config (0600)
+  library.json    version, books, progress, annotations, prefs, dictionary and connector config (0600)
   tokens.json     0600, Google Books
   remote-tokens.json  0600, Drive/OneDrive/Dropbox/Box/pCloud/Yandex
   books/          <hash>.epub

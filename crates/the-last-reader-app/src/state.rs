@@ -3,12 +3,16 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
-use rune::{Image, ImageCache, Latest, Live, TextEdit, Tx, Waker};
+use rune::{Image, ImageCache, Latest, Live, SelectionChange, TextEdit, Tx, Waker};
 
 use the_last_reader_core::auth::{self, Tokens};
 use the_last_reader_core::books_api::{self, Http, Net, Shelf, Volume};
+use the_last_reader_core::dictionary::{self, Definition};
 use the_last_reader_core::epub::{Block, ChapterInfo, Epub};
-use the_last_reader_core::model::{Book, BookId, GoogleConfig, Location, ReaderPrefs};
+use the_last_reader_core::model::{
+    Book, BookId, DictionaryConfig, GoogleConfig, Highlight, HighlightColor, Location, ReaderPrefs,
+    now_secs,
+};
 use the_last_reader_core::remote::{
     self, DEFAULT_REMOTE_PORT, DEFAULT_S3_REGION, Entry, Folder, FolderConfig, Listing, OAuthApp,
     Provider, RemoteConfig, S3Addressing, S3Config, ServerConfig, TokenVault, oauth,
@@ -70,6 +74,7 @@ pub struct Reader {
     pub pending: Option<f32>,
     pub images: HashMap<String, Image>,
     pub toc_open: bool,
+    pub notes_open: bool,
     pub prefs_open: bool,
     pub saved_at: f64,
 }
@@ -92,20 +97,87 @@ impl Reader {
     }
 }
 
+/// One paragraph's piece of a text selection.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectionPiece {
+    pub block: usize,
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+}
+
+/// A live selection in the reader, keyed by chapter and block.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Selection {
+    pub chapter: usize,
+    pub pieces: Vec<SelectionPiece>,
+}
+
+impl Selection {
+    fn from_rune(selection: &rune::TextSelection, chapter: usize) -> Option<Self> {
+        let pieces: Vec<SelectionPiece> = selection
+            .texts()
+            .iter()
+            .filter_map(|text| {
+                let block = text
+                    .key()
+                    .and_then(|key| key.strip_prefix("block-"))
+                    .and_then(|index| index.parse().ok())?;
+                let range = text.range();
+                if range.is_empty() {
+                    return None;
+                }
+                Some(SelectionPiece {
+                    block,
+                    start: range.start,
+                    end: range.end,
+                    text: text.text().to_string(),
+                })
+            })
+            .collect();
+
+        (!pieces.is_empty()).then_some(Self { chapter, pieces })
+    }
+
+    pub fn text(&self) -> String {
+        self.pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// The open note editor, bound to one highlight by index.
+pub struct NoteEdit {
+    pub index: usize,
+    pub chapter: usize,
+    pub excerpt: String,
+    pub draft: TextEdit,
+}
+
 pub struct SettingsForm {
     pub client_id: TextEdit,
     pub client_secret: TextEdit,
     pub api_key: TextEdit,
     pub port: TextEdit,
+    pub merriam_key: TextEdit,
 }
 
 impl SettingsForm {
-    fn from_config(config: &GoogleConfig) -> Self {
+    fn from_config(config: &GoogleConfig, dictionary: &DictionaryConfig) -> Self {
         Self {
             client_id: TextEdit::new(config.client_id.clone()),
             client_secret: TextEdit::new(config.client_secret.clone()),
             api_key: TextEdit::new(config.api_key.clone()),
             port: TextEdit::new(config.port.to_string()),
+            merriam_key: TextEdit::new(dictionary.merriam_key.clone()),
+        }
+    }
+
+    pub fn dictionary_config(&self) -> DictionaryConfig {
+        DictionaryConfig {
+            merriam_key: self.merriam_key.text.trim().to_string(),
         }
     }
 
@@ -349,6 +421,7 @@ struct Jobs {
     remote_list: Latest<Result<RemoteList, String>>,
     remote_get: Latest<Result<RemoteGet, String>>,
     remote_signin: Latest<Result<(Provider, Tokens), String>>,
+    define: Latest<Result<Definition, String>>,
 }
 
 pub struct State {
@@ -363,6 +436,13 @@ pub struct State {
     pub detail: Option<BookId>,
     pub confirm_remove: Option<BookId>,
     pub reader: Option<Reader>,
+    pub selection: Option<Selection>,
+    pub note_edit: Option<NoteEdit>,
+    pub dictionary_open: bool,
+    pub dictionary_busy: bool,
+    pub dictionary_entry: Option<Definition>,
+    pub dictionary_error: Option<String>,
+    pub dictionary_cache: HashMap<String, Definition>,
 
     pub settings: SettingsForm,
     pub google: GoogleState,
@@ -416,6 +496,7 @@ impl State {
 
     fn blank(root: PathBuf) -> Self {
         let config = GoogleConfig::default();
+        let dictionary = DictionaryConfig::default();
         let tokens = auth::TokenStore::new(&root).load();
         let remote_config = RemoteConfig::default();
         let remote_tokens = TokenVault::new(&root).load().into_iter().collect();
@@ -430,7 +511,14 @@ impl State {
             detail: None,
             confirm_remove: None,
             reader: None,
-            settings: SettingsForm::from_config(&config),
+            selection: None,
+            note_edit: None,
+            dictionary_open: false,
+            dictionary_busy: false,
+            dictionary_entry: None,
+            dictionary_error: None,
+            dictionary_cache: HashMap::new(),
+            settings: SettingsForm::from_config(&config, &dictionary),
             google: GoogleState {
                 tokens,
                 ..GoogleState::default()
@@ -466,10 +554,11 @@ impl State {
     pub fn new(store: Store) -> Self {
         let root = store.root().to_path_buf();
         let config = store.google_config().clone();
+        let dictionary = store.dictionary_config().clone();
         let remote = store.remote_config().clone();
         let mut state = Self::blank(root);
         state.store = Some(store);
-        state.settings = SettingsForm::from_config(&config);
+        state.settings = SettingsForm::from_config(&config, &dictionary);
         state.remote_form = RemoteForm::from_config(&remote);
         state
     }
@@ -484,6 +573,7 @@ impl State {
         self.jobs.remote_list.set_waker(waker.clone());
         self.jobs.remote_get.set_waker(waker.clone());
         self.jobs.remote_signin.set_waker(waker.clone());
+        self.jobs.define.set_waker(waker.clone());
         self.cache = Some(ImageCache::new(waker));
     }
 
@@ -713,6 +803,9 @@ impl State {
             self.pending_full_screen = Some(true);
         }
         self.reader_ready = 0;
+        self.selection = None;
+        self.note_edit = None;
+        self.dictionary_open = false;
         self.reader = Some(Reader {
             book: id,
             title: book.title,
@@ -724,6 +817,7 @@ impl State {
             pending: Some(progress.location.fraction),
             images: HashMap::new(),
             toc_open: false,
+            notes_open: false,
             prefs_open: false,
             saved_at: self.now,
         });
@@ -734,6 +828,9 @@ impl State {
     pub fn close_reader(&mut self) {
         self.save_reader(SaveMode::Force);
         self.reader = None;
+        self.selection = None;
+        self.note_edit = None;
+        self.dictionary_open = false;
         self.pending_full_screen = Some(false);
     }
 
@@ -806,6 +903,8 @@ impl State {
         reader.pending = Some(0.0);
         reader.scroll.set([0.0, 0.0]);
         reader.toc_open = false;
+        self.selection = None;
+        self.note_edit = None;
         self.reader_ready = 0;
 
         let percent = percent_through(index, 0.0, reader.chapters.len());
@@ -852,6 +951,226 @@ impl State {
 
     pub fn jump_to_chapter(&mut self, index: usize) {
         self.reader_goto(index);
+    }
+
+    /// Highlights for the open book, in creation order.
+    pub fn highlights(&self) -> &[Highlight] {
+        let (Some(reader), Some(store)) = (&self.reader, &self.store) else {
+            return &[];
+        };
+        store.highlights(&reader.book)
+    }
+
+    /// Rebuilds the live selection when Rune reports a change. Dragging hides the toolbar
+    /// until the press releases.
+    pub fn selection_changed(&mut self, change: &SelectionChange) {
+        let chapter = match (&change.dragging(), &self.reader) {
+            (false, Some(reader)) => reader.index,
+            _ => {
+                self.selection = None;
+                return;
+            }
+        };
+        self.selection = change
+            .selection()
+            .and_then(|selection| Selection::from_rune(selection, chapter));
+    }
+
+    pub fn highlight_selection(&mut self, color: HighlightColor, tx: &mut Tx) {
+        let _ = self.save_selection(color);
+        tx.clear_text_selection();
+        self.selection = None;
+    }
+
+    pub fn note_selection(&mut self, tx: &mut Tx) {
+        let index = self.save_selection(HighlightColor::Gold);
+        tx.clear_text_selection();
+        self.selection = None;
+        if let Some(index) = index {
+            self.open_note(index);
+        }
+    }
+
+    /// Turns the live selection into one highlight per block. Returns the first new index.
+    fn save_selection(&mut self, color: HighlightColor) -> Option<usize> {
+        let selection = self.selection.take()?;
+        let (book, chapter) = {
+            let reader = self.reader.as_ref()?;
+            (reader.book.clone(), reader.index)
+        };
+        if selection.chapter != chapter {
+            return None;
+        }
+
+        let highlights = {
+            let reader = self.reader.as_ref()?;
+            selection
+                .pieces
+                .into_iter()
+                .filter_map(|piece| {
+                    let block = reader.blocks.get(piece.block)?;
+                    let text = block.text().get(piece.start..piece.end)?;
+                    if text.trim().is_empty() {
+                        return None;
+                    }
+                    Some(Highlight {
+                        chapter,
+                        block: piece.block,
+                        start: piece.start,
+                        end: piece.end,
+                        text: text.to_string(),
+                        note: String::new(),
+                        color,
+                        created_at: now_secs(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+
+        if highlights.is_empty() {
+            return None;
+        }
+        let result = self.store.as_mut()?.add_highlights(&book, highlights);
+        match result {
+            Ok(first) => first,
+            Err(error) => {
+                self.toast(format!("Could not save highlight: {error}"));
+                None
+            }
+        }
+    }
+
+    pub fn remove_highlight(&mut self, index: usize) {
+        let Some(book) = self.reader.as_ref().map(|reader| reader.book.clone()) else {
+            return;
+        };
+        let Some(store) = &mut self.store else {
+            return;
+        };
+        match store.remove_highlight(&book, index) {
+            Ok(true) => {
+                self.note_edit = None;
+                self.toast("Highlight removed.");
+            }
+            Ok(false) => {}
+            Err(error) => self.toast(format!("Could not remove highlight: {error}")),
+        }
+    }
+
+    pub fn open_note(&mut self, index: usize) {
+        let Some(reader) = &self.reader else {
+            return;
+        };
+        let Some(highlight) = self
+            .store
+            .as_ref()
+            .and_then(|store| store.highlights(&reader.book).get(index))
+        else {
+            return;
+        };
+        self.note_edit = Some(NoteEdit {
+            index,
+            chapter: highlight.chapter,
+            excerpt: highlight.text.clone(),
+            draft: TextEdit::new(highlight.note.clone()),
+        });
+        self.dictionary_open = false;
+    }
+
+    pub fn close_note(&mut self) {
+        self.note_edit = None;
+    }
+
+    pub fn save_note(&mut self) {
+        let Some(edit) = self.note_edit.take() else {
+            return;
+        };
+        let note = edit.draft.text.trim().to_string();
+        let Some(book) = self.reader.as_ref().map(|reader| reader.book.clone()) else {
+            return;
+        };
+        let Some(store) = &mut self.store else {
+            return;
+        };
+        match store.set_highlight_note(&book, edit.index, note) {
+            Ok(true) => self.toast("Note saved."),
+            Ok(false) => {}
+            Err(error) => self.toast(format!("Could not save note: {error}")),
+        }
+    }
+
+    /// Jumps to a highlight's chapter and scrolls to its block.
+    pub fn jump_to_highlight(&mut self, index: usize) {
+        let Some(reader) = &self.reader else {
+            return;
+        };
+        let Some(highlight) = self
+            .store
+            .as_ref()
+            .and_then(|store| store.highlights(&reader.book).get(index))
+            .cloned()
+        else {
+            return;
+        };
+        let blocks = reader.blocks.len().max(1);
+        self.reader_goto(highlight.chapter);
+
+        if let Some(reader) = &mut self.reader {
+            let fraction = (highlight.block as f32 / blocks as f32).clamp(0.0, 1.0);
+            reader.notes_open = true;
+            reader.pending = Some(fraction);
+            reader.scroll.set([0.0, 0.0]);
+        }
+    }
+
+    pub fn toggle_notes(&mut self) {
+        if let Some(reader) = &mut self.reader {
+            reader.notes_open = !reader.notes_open;
+            reader.toc_open = false;
+            reader.prefs_open = false;
+        }
+    }
+
+    pub fn dictionary_config(&self) -> DictionaryConfig {
+        self.settings.dictionary_config()
+    }
+
+    /// Defines the first word of the live selection.
+    pub fn define_selection(&mut self, tx: &mut Tx) {
+        let Some(selection) = self.selection.take() else {
+            self.toast("Select a word to define.");
+            return;
+        };
+        tx.clear_text_selection();
+        self.define_word(&selection.text());
+    }
+
+    fn define_word(&mut self, text: &str) {
+        let Some(word) = dictionary::word_of(text) else {
+            self.toast("Select a word to define.");
+            return;
+        };
+
+        self.dictionary_open = true;
+        self.dictionary_error = None;
+
+        if let Some(definition) = self.dictionary_cache.get(&word).cloned() {
+            self.dictionary_busy = false;
+            self.dictionary_entry = Some(definition);
+            return;
+        }
+
+        self.dictionary_busy = true;
+        self.dictionary_entry = None;
+        let key = self.dictionary_config().merriam_key;
+        self.jobs.define.request((word, key), |(word, key)| {
+            dictionary::lookup(&Net::new(), &word, &key).map_err(|error| error.to_string())
+        });
+    }
+
+    pub fn close_dictionary(&mut self) {
+        self.dictionary_open = false;
+        self.dictionary_error = None;
     }
 
     pub fn set_font_size(&mut self, delta: f32) {
@@ -1057,8 +1376,10 @@ impl State {
 
     pub fn save_settings(&mut self) {
         let config = self.settings.config();
+        let dictionary = self.settings.dictionary_config();
         if let Some(store) = &mut self.store {
             let _ = store.set_google_config(config);
+            let _ = store.set_dictionary_config(dictionary);
         }
         self.toast("Settings saved.");
     }
@@ -1664,6 +1985,21 @@ pub fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
                 state.search_error = Some(error.clone());
                 state.toast(error);
             }
+        }
+    }
+
+    if let Some(result) = state.jobs.define.take() {
+        state.dictionary_busy = false;
+        changed = true;
+        match result {
+            Ok(definition) => {
+                if let Some(word) = dictionary::word_of(&definition.word) {
+                    state.dictionary_cache.insert(word, definition.clone());
+                }
+                state.dictionary_entry = Some(definition);
+                state.dictionary_error = None;
+            }
+            Err(error) => state.dictionary_error = Some(error),
         }
     }
 

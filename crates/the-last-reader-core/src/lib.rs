@@ -4,6 +4,7 @@
 
 pub mod auth;
 pub mod books_api;
+pub mod dictionary;
 pub mod epub;
 pub mod error;
 pub mod html_import;

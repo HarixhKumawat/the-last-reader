@@ -5,9 +5,9 @@ use std::io::{Cursor, Write};
 use zip::write::SimpleFileOptions;
 
 use super::*;
-use crate::model::{Location, ReaderTheme};
+use crate::model::{HighlightColor, Location, ReaderTheme};
 
-fn epub_bytes(title: &str, body: &str) -> Vec<u8> {
+fn epub_files(title: &str, body: &str) -> Vec<(String, Vec<u8>)> {
     let container = r#"<?xml version="1.0"?>
 <container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
  <rootfiles><rootfile full-path="OPS/book.opf" media-type="application/oebps-package+xml"/></rootfiles>
@@ -27,15 +27,22 @@ fn epub_bytes(title: &str, body: &str) -> Vec<u8> {
 <html xmlns="http://www.w3.org/1999/xhtml"><body><p>{body}</p></body></html>"#
     );
 
+    vec![
+        (
+            "META-INF/container.xml".into(),
+            container.as_bytes().to_vec(),
+        ),
+        ("OPS/book.opf".into(), opf.into_bytes()),
+        ("OPS/chapter.xhtml".into(), chapter.into_bytes()),
+    ]
+}
+
+fn epub_bytes(title: &str, body: &str) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    for (name, bytes) in [
-        ("META-INF/container.xml", container.as_bytes()),
-        ("OPS/book.opf", opf.as_bytes()),
-        ("OPS/chapter.xhtml", chapter.as_bytes()),
-    ] {
+    for (name, bytes) in epub_files(title, body) {
         zip.start_file(name, opts).unwrap();
-        zip.write_all(bytes).unwrap();
+        zip.write_all(&bytes).unwrap();
     }
     zip.finish().unwrap().into_inner()
 }
@@ -60,6 +67,82 @@ fn imports_a_book_and_deduplicates_by_content() {
     let again = store.import_bytes(epub_bytes("One", "Hello")).unwrap();
     assert!(!again.added);
     assert_eq!(store.books().len(), 1);
+}
+
+#[test]
+fn imports_an_unzipped_folder_as_a_normal_epub() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("Unpacked");
+    for (name, bytes) in epub_files("Folder Book", "Packed from a folder") {
+        let path = source.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    let mut store = store(&dir);
+    let imported = store.import_epub(&source).unwrap();
+    assert!(imported.added);
+
+    let book = store.book(&imported.id).cloned().unwrap();
+    assert_eq!(book.title, "Folder Book");
+    let file = store.file_path(&book).unwrap();
+    assert!(file.exists(), "the folder became a stored EPUB");
+
+    let again = store.import_epub(&source).unwrap();
+    assert!(!again.added, "the same folder deduplicates");
+    assert_eq!(store.books().len(), 1);
+}
+
+#[test]
+fn keeps_highlights_and_notes_across_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = {
+        let mut store = store(&dir);
+        let id = store.import_bytes(epub_bytes("One", "Hello")).unwrap().id;
+        let highlight = Highlight {
+            chapter: 2,
+            block: 4,
+            start: 6,
+            end: 11,
+            text: "Hello".into(),
+            note: String::new(),
+            color: HighlightColor::Sage,
+            created_at: 1,
+        };
+        let index = store.add_highlight(&id, highlight).unwrap();
+        assert_eq!(index, 0);
+        assert!(
+            store
+                .set_highlight_note(&id, index, "A note.".into())
+                .unwrap()
+        );
+        id
+    };
+
+    let mut store = store(&dir);
+    let highlights = store.highlights(&id);
+    assert_eq!(highlights.len(), 1);
+    assert_eq!(highlights[0].color, HighlightColor::Sage);
+    assert_eq!(highlights[0].note, "A note.");
+
+    assert!(store.remove_highlight(&id, 0).unwrap());
+    assert!(store.highlights(&id).is_empty());
+    assert!(store.library().annotations.is_empty());
+}
+
+#[test]
+fn dictionary_config_persists() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut store = store(&dir);
+        store
+            .set_dictionary_config(DictionaryConfig {
+                merriam_key: "key".into(),
+            })
+            .unwrap();
+    }
+    let store = store(&dir);
+    assert_eq!(store.dictionary_config().merriam_key, "key");
 }
 
 #[test]

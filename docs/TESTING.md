@@ -6,17 +6,18 @@
 cargo test
 ```
 
-92 tests, no network:
+112 tests, no network:
 
 | Area | Tests | What they pin |
 | --- | --- | --- |
-| EPUB | 14 | container/OPF, metadata, spine, TOC, spans, quotes, lists, images, entities, covers, DRM vs font obfuscation, malformed fallback, path resolution |
-| Store | 11 | import, content dedupe, reopen, prefs, finished, removal, catalog upsert, merge, covers, continue-reading, legacy-folder adoption |
+| EPUB | 17 | container/OPF, metadata, spine, TOC, spans, quotes, lists, images, entities, covers, DRM vs font obfuscation, malformed fallback, path resolution, unzipped-folder packing |
+| Store | 14 | import, folder import, content dedupe, reopen, prefs, finished, removal, catalog upsert, merge, covers, continue-reading, legacy-folder adoption, highlights, dictionary config |
+| Dictionary | 6 | selection normalization, Merriam-Webster entries, suggestions, keyless entries, error objects, key fallback |
 | Google Books | 6 | search, DRM links, bearer, shelf ids, bad JSON, library dedupe |
 | HTML import | 2 | title, one-page EPUB, malformed HTML |
 | OAuth | 8 | PKCE URL, redirect parsing, state check, code exchange, refresh, token file mode, loopback |
-| Connectors | 32 | Drive/Graph/Dropbox/Box/pCloud/Yandex payloads and pagination, downloads, WebDAV, autoindex, OPDS, S3 SigV4, local folders, Basic auth, origin guards, PKCE forms, token vault, config persistence |
-| App UI | 19 | cover → reader, chapters, filters, progress/scroll restore, brightness keys, full screen prefs, server dialog/import, images, percent math, Sources save, source browser rows, escape order |
+| Connectors | 33 | Drive/Graph/Dropbox/Box/pCloud/Yandex payloads and pagination, downloads, WebDAV, autoindex, OPDS, S3 SigV4, local folders and unpacked books, Basic auth, origin guards, PKCE forms, token vault, config persistence |
+| App UI | 26 | cover → reader, chapters, filters, progress/scroll restore, brightness keys, full screen prefs, server dialog/import, folder import, images, percent math, Sources save, source browser rows, escape order, selection toolbar, highlights and notes, dictionary panel |
 
 The UI tests build the real view for a 1180×740 window, seed a temporary library, click elements by
 key through `rune::Runtime`, and assert the resulting state.

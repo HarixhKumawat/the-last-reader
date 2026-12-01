@@ -7,12 +7,13 @@ use std::sync::Arc;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 use the_last_reader_core::books_api::Volume;
-use the_last_reader_core::model::Location;
+use the_last_reader_core::dictionary::Definition;
+use the_last_reader_core::model::{HighlightColor, Location};
 use the_last_reader_core::remote::Provider;
 use the_last_reader_core::store::Store;
 
 use crate::demo;
-use crate::state::{Filter, Page, State, percent_through};
+use crate::state::{Filter, Page, Selection, SelectionPiece, State, percent_through};
 use crate::ui;
 
 fn seeded() -> (tempfile::TempDir, State) {
@@ -31,6 +32,36 @@ fn runtime(state: State) -> Runtime<State> {
     let mut rt = Runtime::new(state, ui::view, (1180.0, 780.0), env);
     rt.frame(0.0);
     rt
+}
+
+/// Writes the smallest valid EPUB as an unpacked folder.
+fn unpacked_book(root: &std::path::Path, title: &str) {
+    let container = r#"<?xml version="1.0"?>
+<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+ <rootfiles><rootfile full-path="OPS/book.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>"#;
+    let opf = format!(
+        r#"<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+ <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <dc:title>{title}</dc:title><dc:creator>Folder Author</dc:creator><dc:language>en</dc:language>
+ </metadata>
+ <manifest><item id="c" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest>
+ <spine><itemref idref="c"/></spine>
+</package>"#
+    );
+    let chapter = r#"<?xml version="1.0"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body><p>From a folder.</p></body></html>"#;
+
+    for (name, data) in [
+        ("META-INF/container.xml", container),
+        ("OPS/book.opf", opf.as_str()),
+        ("OPS/chapter.xhtml", chapter),
+    ] {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, data).unwrap();
+    }
 }
 
 fn click(rt: &mut Runtime<State>, key: &str) {
@@ -75,6 +106,177 @@ fn chapter_buttons_move_and_persist_the_chapter() {
     click(&mut rt, "reader-back");
     assert!(rt.state.reader.is_none());
     assert_eq!(rt.state.page, Page::Library);
+}
+
+#[test]
+fn selecting_prose_shows_the_toolbar() {
+    let (_dir, mut state) = seeded();
+    let id = state.books()[0].id.clone();
+    state.open_reader(id);
+    let block = state
+        .reader
+        .as_ref()
+        .unwrap()
+        .blocks
+        .iter()
+        .position(|block| block.text().len() > 40)
+        .expect("a paragraph to select");
+
+    let mut rt = runtime(state);
+    let key = format!("block-{block}");
+    let info = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some(key.as_str()))
+        .expect("the paragraph is mounted");
+    let [x, y, w, h] = info.rect;
+    let middle = y + h / 2.0;
+
+    rt.pointer_move(x + 4.0, middle);
+    rt.pointer_down(x + 4.0, middle);
+    rt.pointer_move(x + w - 4.0, middle);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x + w - 4.0, middle);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+
+    assert!(rt.state.selection.is_some(), "the drag selected prose");
+    assert!(rt.find("selection-toolbar").is_some());
+
+    click(&mut rt, "mark-Gold");
+    assert_eq!(rt.state.highlights().len(), 1);
+    assert!(
+        rt.state.selection.is_none(),
+        "the toolbar closes after marking"
+    );
+}
+
+#[test]
+fn highlights_notes_and_removal_persist() {
+    let (_dir, mut state) = seeded();
+    let id = state.books()[0].id.clone();
+    state.open_reader(id.clone());
+
+    let block = state
+        .reader
+        .as_ref()
+        .unwrap()
+        .blocks
+        .iter()
+        .position(|block| block.text().len() > 8)
+        .expect("a paragraph to mark");
+    let text = state.reader.as_ref().unwrap().blocks[block]
+        .text()
+        .to_string();
+    let end = text
+        .char_indices()
+        .nth(6)
+        .map(|(index, _)| index)
+        .unwrap_or(text.len());
+    state.selection = Some(Selection {
+        chapter: 0,
+        pieces: vec![SelectionPiece {
+            block,
+            start: 0,
+            end,
+            text: text[..end].to_string(),
+        }],
+    });
+
+    let mut tx = rune::Tx::default();
+    state.highlight_selection(HighlightColor::Gold, &mut tx);
+    assert_eq!(state.highlights().len(), 1);
+    assert_eq!(state.highlights()[0].block, block);
+
+    state.open_note(0);
+    state.note_edit.as_mut().unwrap().draft = rune::TextEdit::new("A note.");
+    state.save_note();
+    assert_eq!(state.highlights()[0].note, "A note.");
+
+    state.remove_highlight(0);
+    assert!(state.highlights().is_empty());
+}
+
+#[test]
+fn notes_panel_and_editor_render() {
+    let (_dir, mut state) = seeded();
+    let id = state.books()[0].id.clone();
+    state.open_reader(id);
+    let block = state
+        .reader
+        .as_ref()
+        .unwrap()
+        .blocks
+        .iter()
+        .position(|block| block.text().len() > 4)
+        .expect("a paragraph to mark");
+    let text = state.reader.as_ref().unwrap().blocks[block]
+        .text()
+        .to_string();
+    let end = text
+        .char_indices()
+        .nth(4)
+        .map(|(index, _)| index)
+        .unwrap_or(text.len());
+    state.selection = Some(Selection {
+        chapter: 0,
+        pieces: vec![SelectionPiece {
+            block,
+            start: 0,
+            end,
+            text: text[..end].to_string(),
+        }],
+    });
+    state.highlight_selection(HighlightColor::Sage, &mut rune::Tx::default());
+    state.toggle_notes();
+
+    let mut rt = runtime(state);
+    assert!(rt.find("reader-notes-panel").is_some());
+    assert!(rt.find("note-card-0").is_some());
+
+    click(&mut rt, "note-edit-0");
+    assert!(rt.find("note-editor").is_some());
+    click(&mut rt, "note-cancel");
+    assert!(rt.state.note_edit.is_none());
+}
+
+#[test]
+fn dictionary_panel_renders_a_definition() {
+    let (_dir, mut state) = seeded();
+    let id = state.books()[0].id.clone();
+    state.open_reader(id);
+    state.dictionary_open = true;
+    state.dictionary_entry = Some(Definition {
+        word: "lantern".into(),
+        phonetic: Some("/\u{2c8}l\u{e6}n.t\u{259}n/".into()),
+        part_of_speech: Some("noun".into()),
+        senses: vec!["A case that protects a flame.".into()],
+        example: Some("a lantern on the porch".into()),
+        etymology: None,
+        source: "dictionaryapi.dev".into(),
+    });
+
+    let mut rt = runtime(state);
+    assert!(rt.find("dictionary-panel").is_some());
+    click(&mut rt, "dictionary-close");
+    assert!(!rt.state.dictionary_open);
+}
+
+#[test]
+fn dictionary_key_saves_with_settings() {
+    let (_dir, mut state) = seeded();
+    state.settings.merriam_key = rune::TextEdit::new("merriam-key");
+    state.save_settings();
+
+    assert_eq!(
+        state
+            .store
+            .as_ref()
+            .unwrap()
+            .dictionary_config()
+            .merriam_key,
+        "merriam-key"
+    );
 }
 
 #[test]
@@ -345,6 +547,31 @@ fn server_browser_lists_and_imports_an_epub() {
 }
 
 #[test]
+fn imports_an_unzipped_epub_folder() {
+    let (_dir, mut state) = seeded();
+    let books = tempfile::tempdir().unwrap();
+    let folder = books.path().join("Unpacked");
+    unpacked_book(&folder, "Unpacked Book");
+
+    state.import_path(folder);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while state.books().len() < 2 {
+        assert!(std::time::Instant::now() < deadline, "import timed out");
+        let _ = crate::state::poll(&mut state, 0.0, &mut rune::Tx::default());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    assert!(!state.import_busy);
+    assert!(
+        state
+            .books()
+            .iter()
+            .any(|book| book.title == "Unpacked Book"),
+        "the folder became a book"
+    );
+}
+
+#[test]
 fn local_folder_browses_and_imports_an_epub() {
     let books = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -413,6 +640,31 @@ fn escape_unwinds_the_reader_before_the_browser() {
 
     assert!(crate::on_key(&mut state, &escape, &mut tx));
     assert!(state.remote.browse.is_none());
+}
+
+#[test]
+fn escape_clears_a_selection_before_the_reader() {
+    let (_dir, mut state) = seeded();
+    let id = state.books()[0].id.clone();
+    state.open_reader(id);
+    state.selection = Some(Selection {
+        chapter: 0,
+        pieces: vec![SelectionPiece {
+            block: 0,
+            start: 0,
+            end: 1,
+            text: "T".into(),
+        }],
+    });
+
+    let mut tx = rune::Tx::default();
+    let escape = rune::KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    };
+    assert!(crate::on_key(&mut state, &escape, &mut tx));
+    assert!(state.selection.is_none());
+    assert!(state.reader.is_some(), "the reader stays open");
 }
 
 #[test]

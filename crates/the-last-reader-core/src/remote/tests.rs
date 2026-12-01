@@ -1092,6 +1092,60 @@ fn local_folder_lists_epubs_and_reads_bytes() {
 }
 
 #[test]
+fn local_folder_lists_an_unpacked_book_and_zips_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let unpacked = dir.path().join("Tide");
+    let demo = include_bytes!("../../../../assets/demo/tide.epub");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&demo[..])).unwrap();
+    archive.extract(&unpacked).unwrap();
+
+    let cfg = FolderConfig {
+        path: dir.path().display().to_string(),
+    };
+    let root = super::folder::root(&cfg).unwrap();
+    let listing = list(
+        &Fake::new(Vec::new()),
+        Provider::Folder,
+        None,
+        &config_with_folder(cfg.clone()),
+        &root,
+    )
+    .unwrap();
+
+    assert_eq!(listing.entries.len(), 1, "the book folder is not navigable");
+    assert_eq!(listing.entries[0].name, "Tide");
+    assert!(!listing.entries[0].folder);
+    assert!(listing.entries[0].size.is_none());
+
+    let response = download(
+        &Fake::new(Vec::new()),
+        Provider::Folder,
+        None,
+        &config_with_folder(cfg),
+        &listing.entries[0],
+    )
+    .unwrap();
+    let book = crate::epub::Epub::from_bytes(response).unwrap();
+    assert!(!book.chapters().is_empty());
+
+    // Choosing the unpacked book itself as the source lists the book, not its internals.
+    let own = FolderConfig {
+        path: unpacked.display().to_string(),
+    };
+    let root = super::folder::root(&own).unwrap();
+    let listing = list(
+        &Fake::new(Vec::new()),
+        Provider::Folder,
+        None,
+        &config_with_folder(own),
+        &root,
+    )
+    .unwrap();
+    assert_eq!(listing.entries.len(), 1);
+    assert_eq!(listing.entries[0].name, "Tide");
+}
+
+#[test]
 fn s3_lists_a_prefix_and_signs_the_request() {
     let mut cfg = config();
     cfg.s3 = S3Config {

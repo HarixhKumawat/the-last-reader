@@ -35,6 +35,13 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             &p,
             open_import_dialog,
         ))
+        .child(components::button_tx(
+            "import-folder",
+            "Import folder",
+            Kind::Outline,
+            &p,
+            open_folder_dialog,
+        ))
         .child(components::button(
             "import-url",
             "From URL",
@@ -114,10 +121,11 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     main.on_drop_files(
         |state: &mut State, paths: &[std::path::PathBuf], _: &mut Tx| {
             for path in paths {
-                if path
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("epub"))
-                {
+                let book = path.is_dir()
+                    || path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("epub"));
+                if book {
                     state.import_path(path.clone());
                 }
             }
@@ -310,7 +318,7 @@ fn empty(state: &State, p: &theme::Palette) -> El {
                 .color(p.text),
         )
         .child(
-            text("Import an EPUB, or connect Google Books to bring your library across.")
+            text("Import an EPUB or an unzipped EPUB folder, or connect Google Books to bring your library across.")
                 .font(theme::UI)
                 .color(p.muted)
                 .max_lines(2)
@@ -329,6 +337,13 @@ fn empty(state: &State, p: &theme::Palette) -> El {
                     Kind::Primary,
                     p,
                     open_import_dialog,
+                ))
+                .child(components::button_tx(
+                    "empty-folder",
+                    "Import folder",
+                    Kind::Outline,
+                    p,
+                    open_folder_dialog,
                 ))
                 .child(components::button(
                     "empty-search",
@@ -353,7 +368,7 @@ fn empty(state: &State, p: &theme::Palette) -> El {
                 )),
         )
         .child(
-            text("EPUB only. DRM-locked purchases stay in Play Books.")
+            text("EPUB files and unzipped EPUB folders. DRM-locked purchases stay in Play Books.")
                 .font(theme::UI_SMALL)
                 .color(p.faint)
                 .pt(12.0),
@@ -376,6 +391,24 @@ pub fn open_import_dialog(_: &mut State, tx: &mut Tx) {
             for path in paths {
                 state.import_path(path);
             }
+        },
+    );
+}
+
+/// Opens the native picker for an unzipped EPUB folder.
+pub fn open_folder_dialog(_: &mut State, tx: &mut Tx) {
+    tx.open_folder(
+        FileDialogOptions {
+            title: "Import unzipped EPUB folder".into(),
+            directory: None,
+            file_name: None,
+            filters: Vec::new(),
+        },
+        |state: &mut State, result, _| {
+            let Ok(Some(path)) = result else {
+                return;
+            };
+            state.import_path(path);
         },
     );
 }

@@ -72,7 +72,10 @@ Latin text only is a known gap. Font fallback handles other scripts through the 
 - Sidebar 236 pt. Content gutters 32 pt. Cards 152×228, adaptive columns with 26 pt gaps.
 - Reader: 58 pt top bar plus a 28 pt macOS traffic-light band, 660 pt max column, 50 pt footer
   with progress and light readout.
-- Contents is in-flow: a 300 pt panel pushes the column; it never covers prose.
+- Contents is in-flow: a 300 pt panel pushes the column; it never covers prose. Notes is also
+  in-flow, 310 pt on the right. Opening one closes the other.
+- Selection floats a quiet toolbar above the text: four colour dots, Note, Define. It waits for
+  the pointer to release.
 - Detail: 820 pt sheet over a 38% scrim; cover 204×306.
 - Settings: 760 pt cards, generous 24 pt padding.
 - Sources: four sections (Cloud accounts, Servers and storage, Catalogs, This computer), 760 pt
@@ -84,9 +87,10 @@ Latin text only is a known gap. Font fallback handles other scripts through the 
 - Hover lifts with a 5% ink wash; press scales to 0.98.
 - Cover, card, chip and button are focusable with labels. Modals trap focus and dismiss on
   outside click or Escape.
-- Reader keys: `←`/`→` change chapter; `↑`/`↓` dim and brighten (⌘ for 1%); Escape closes
-  overlays then returns to the shelf. PageUp/PageDown scroll.
-- Global: `⌘F` focuses search, `⌘O` imports, Escape unwinds one layer.
+- Reader keys: `←`/`→` change chapter; `↑`/`↓` dim and brighten (⌘ for 1%); `⌘D` defines the
+  selection; Escape closes overlays then returns to the shelf. PageUp/PageDown scroll.
+- Global: `⌘F` focuses search, `⌘O` imports a file, `⇧⌘O` imports an unzipped folder, Escape
+  unwinds one layer.
 - Toasts sit bottom-right for 3.6 s; they never stack.
 
 ## Motion

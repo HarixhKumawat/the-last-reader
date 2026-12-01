@@ -7,6 +7,10 @@ An unofficial, local-first Google Play Books client for macOS, Windows and Linux
 
 ![Reader](docs/images/reader-sepia.png)
 
+![Notes](docs/images/reader-notes.png)
+
+![Dictionary](docs/images/reader-define.png)
+
 ![Contents](docs/images/reader-toc.png)
 
 ![Server import](docs/images/server-light.png)
@@ -21,19 +25,24 @@ A real, line-broken EPUB edition after HTML5 parsing and TOC-anchor slicing:
 
 ## What works
 
-- **Import** EPUBs by picker, file drop, or `⌘O`.
+- **Import** EPUBs by picker, file or folder drop, `⌘O`, or `⇧⌘O` for an unzipped folder. A zipped
+  EPUB and an unzipped EPUB folder both work; folders are packed into a normal `.epub` copy.
 - **Read** with Literata, adjustable size and line height, three papers (sepia, light, night),
   chapter-aware contents, inline illustrations, app brightness (↑/↓, ⌘ for 1%), and optional
   full screen while reading.
 - **Save progress** every 2.5 seconds and on exit; reopen lands on the same chapter and scroll
   position. Finished books are marked at the end.
+- **Mark** a passage in four colours, attach a note, and revisit both from the Notes panel.
+- **Define** a word from a selection with `⌘D`: Merriam-Webster when a free key is set, otherwise
+  the keyless dictionary API.
 - **Read from a server**: paste an EPUB URL or an HTML page; an HTML page becomes a book.
 - **Browse connected sources**:
   - Cloud accounts: Google Drive, OneDrive, Dropbox, Box, pCloud and Yandex Disk.
   - Servers and storage: WebDAV or HTTP directories, plus S3-compatible buckets (AWS, R2, B2,
     MinIO, Wasabi).
   - Catalogs: OPDS 1.2 feeds from Calibre-Web, Calibre, Standard Ebooks and similar.
-  - This computer: any local folder, including iCloud Drive and mounted disks.
+  - This computer: any local folder, including iCloud Drive and mounted disks. Unzipped EPUB
+    folders appear as books.
 - **Download** free, unencrypted EPUBs from the Google Books catalog for offline reading.
 - **Sign in** with your own Google OAuth desktop client, **sync** the Books API "My Library"
   shelves, and open DRM-locked purchases in Play Books.
@@ -87,9 +96,9 @@ each provider, including app registrations and S3 policies, are in
 cargo test
 ```
 
-92 tests: EPUB/HTML parsing, anchor slicing, library persistence, Google payloads, OAuth/PKCE,
-cloud connectors, OPDS, S3 SigV4, local folders, server directories, and headless UI interaction
-with a real store.
+112 tests: EPUB/HTML parsing, unzipped-folder packing, anchor slicing, library persistence, Google
+payloads, OAuth/PKCE, cloud connectors, OPDS, S3 SigV4, local folders, server directories,
+annotations, dictionary replies, and headless UI interaction with a real store.
 
 Headless render checks:
 
@@ -103,9 +112,9 @@ THE_LAST_READER_HOME=target/demo-library THE_LAST_READER_DEMO=1 \
 ## Layout
 
 ```
-crates/the-last-reader-core/  domain, rbook EPUB engine, HTML import, Google Books client, OAuth,
-                              store, Drive/OneDrive/Dropbox/Box/pCloud/Yandex, WebDAV, OPDS, S3,
-                              local folders
+crates/the-last-reader-core/  domain, rbook EPUB engine, folder packing, dictionary, HTML import,
+                              Google Books client, OAuth, store, Drive/OneDrive/Dropbox/Box/pCloud/
+                              Yandex, WebDAV, OPDS, S3, local folders
 crates/the-last-reader-app/   Rune UI, state, background jobs, tests
 assets/                       Inter, Literata, demo EPUBs
 docs/                         architecture, Google setup, connectors, limits, testing, builds
@@ -128,10 +137,11 @@ HTTP, which those sandboxes do not provide as-is. Build commands and artifact pa
 
 ## Limits
 
-The short version: **EPUB only, no DRM, no PDF, no annotations sync.** Google publishes no
-Play Books library or reading-progress API, so purchases and reading state stay in Google's app.
-Connectors need your own cloud app registrations and copy files on demand rather than syncing a
-folder. Details: [docs/LIMITS.md](docs/LIMITS.md), [docs/CONNECTORS.md](docs/CONNECTORS.md).
+The short version: **EPUB 2/3 only, zipped or unzipped, no DRM, no PDF, no annotations sync.**
+Google publishes no Play Books library or reading-progress API, so purchases and reading state stay
+in Google's app. Connectors need your own cloud app registrations and copy files on demand rather
+than syncing a folder. Details: [docs/LIMITS.md](docs/LIMITS.md),
+[docs/CONNECTORS.md](docs/CONNECTORS.md).
 
 ## Credits
 

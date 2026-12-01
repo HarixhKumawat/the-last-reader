@@ -100,6 +100,45 @@ pub struct Location {
     pub fraction: f32,
 }
 
+/// A passage the reader marked, keyed by chapter, block and byte range.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Highlight {
+    pub chapter: usize,
+    pub block: usize,
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub color: HighlightColor,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+/// Highlight tint, named for the paper colours it sits on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HighlightColor {
+    #[default]
+    Gold,
+    Rose,
+    Sage,
+    Sky,
+}
+
+/// Merriam-Webster is optional; without a key, lookups use the free dictionary API.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct DictionaryConfig {
+    #[serde(default)]
+    pub merriam_key: String,
+}
+
+impl DictionaryConfig {
+    pub fn is_configured(&self) -> bool {
+        !self.merriam_key.trim().is_empty()
+    }
+}
+
 /// Reading state for one book.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Progress {
@@ -234,6 +273,10 @@ pub struct Library {
     pub google: GoogleConfig,
     #[serde(default)]
     pub remote: RemoteConfig,
+    #[serde(default)]
+    pub annotations: std::collections::BTreeMap<BookId, Vec<Highlight>>,
+    #[serde(default)]
+    pub dictionary: DictionaryConfig,
 }
 
 impl Default for Library {
@@ -245,6 +288,8 @@ impl Default for Library {
             prefs: ReaderPrefs::default(),
             google: GoogleConfig::default(),
             remote: RemoteConfig::default(),
+            annotations: std::collections::BTreeMap::new(),
+            dictionary: DictionaryConfig::default(),
         }
     }
 }
@@ -267,6 +312,57 @@ impl Library {
             .iter()
             .filter(|b| self.progress(&b.id).finished)
             .count()
+    }
+
+    pub fn highlights(&self, id: &BookId) -> &[Highlight] {
+        self.annotations
+            .get(id)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// Appends a highlight and returns its index in the book's list.
+    pub fn add_highlight(&mut self, id: &BookId, highlight: Highlight) -> usize {
+        let list = self.annotations.entry(id.clone()).or_default();
+        list.push(highlight);
+        list.len() - 1
+    }
+
+    /// Appends highlights and returns the first index, or `None` for an empty batch.
+    pub fn add_highlights(&mut self, id: &BookId, highlights: Vec<Highlight>) -> Option<usize> {
+        if highlights.is_empty() {
+            return None;
+        }
+        let list = self.annotations.entry(id.clone()).or_default();
+        let first = list.len();
+        list.extend(highlights);
+        Some(first)
+    }
+
+    pub fn set_highlight_note(&mut self, id: &BookId, index: usize, note: String) -> bool {
+        let Some(highlight) = self
+            .annotations
+            .get_mut(id)
+            .and_then(|list| list.get_mut(index))
+        else {
+            return false;
+        };
+        highlight.note = note;
+        true
+    }
+
+    pub fn remove_highlight(&mut self, id: &BookId, index: usize) -> bool {
+        let Some(list) = self.annotations.get_mut(id) else {
+            return false;
+        };
+        if index >= list.len() {
+            return false;
+        }
+        list.remove(index);
+        if list.is_empty() {
+            self.annotations.remove(id);
+        }
+        true
     }
 
     /// Most recently opened book with a file, for the Continue reading card.

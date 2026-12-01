@@ -661,7 +661,7 @@ fn folder_card(state: &State, p: &Palette) -> El {
 
     card("folder", "Local folder", p)
         .child(
-            text("Any folder on this computer, including iCloud Drive, an external disk or a mounted NAS share.")
+            text("Any folder on this computer, including iCloud Drive, an external disk or a mounted NAS share. Unzipped EPUB folders appear as books.")
                 .font(theme::UI_SMALL)
                 .color(p.faint)
                 .max_lines(2)

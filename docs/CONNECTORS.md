@@ -211,12 +211,15 @@ On macOS, iCloud Drive is usually:
 ~/Library/Mobile Documents/com~apple~CloudDocs
 ```
 
-Subfolders show first, then EPUBs, sorted by name. Downloads are reads from disk; the app refuses
-a path that resolves outside the configured folder.
+Subfolders show first, then EPUBs, sorted by name. An unzipped EPUB folder (one containing
+`META-INF/container.xml`) is listed as a book; importing it packs a normal `.epub` copy into the
+library. The source folder is left untouched. Downloads are reads from disk; the app refuses a path
+that resolves outside the configured folder.
 
 ## Behaviour and limits
 
-- Folders show first, then EPUBs, each sorted by name. Other files are hidden.
+- Folders show first, then EPUBs and unzipped EPUB folders, each sorted by name. Other files are
+  hidden.
 - A folder lists at most 1,000 entries. Large drives are browsed folder by folder.
 - Downloaded books are local copies. Removing one from the library does not delete the remote file.
 - Reading progress, covers and full-text data stay local to this app.

@@ -18,8 +18,8 @@ use sha2::{Digest, Sha256};
 use crate::epub::Epub;
 use crate::error::{Error, Result};
 use crate::model::{
-    Book, BookId, BookSource, GoogleConfig, LIBRARY_VERSION, Library, Location, Progress,
-    ReaderPrefs, now_secs,
+    Book, BookId, BookSource, DictionaryConfig, GoogleConfig, Highlight, LIBRARY_VERSION, Library,
+    Location, Progress, ReaderPrefs, now_secs,
 };
 use crate::remote::RemoteConfig;
 
@@ -129,6 +129,50 @@ impl Store {
         &self.library.remote
     }
 
+    pub fn dictionary_config(&self) -> &DictionaryConfig {
+        &self.library.dictionary
+    }
+
+    pub fn highlights(&self, id: &BookId) -> &[Highlight] {
+        self.library.highlights(id)
+    }
+
+    /// Appends a highlight and returns its index in the book's list.
+    pub fn add_highlight(&mut self, id: &BookId, highlight: Highlight) -> Result<usize> {
+        let index = self.library.add_highlight(id, highlight);
+        self.save()?;
+        Ok(index)
+    }
+
+    /// Appends highlights in one write and returns the first index.
+    pub fn add_highlights(
+        &mut self,
+        id: &BookId,
+        highlights: Vec<Highlight>,
+    ) -> Result<Option<usize>> {
+        let first = self.library.add_highlights(id, highlights);
+        if first.is_some() {
+            self.save()?;
+        }
+        Ok(first)
+    }
+
+    pub fn set_highlight_note(&mut self, id: &BookId, index: usize, note: String) -> Result<bool> {
+        let changed = self.library.set_highlight_note(id, index, note);
+        if changed {
+            self.save()?;
+        }
+        Ok(changed)
+    }
+
+    pub fn remove_highlight(&mut self, id: &BookId, index: usize) -> Result<bool> {
+        let removed = self.library.remove_highlight(id, index);
+        if removed {
+            self.save()?;
+        }
+        Ok(removed)
+    }
+
     pub fn set_prefs(&mut self, prefs: ReaderPrefs) -> Result<()> {
         self.library.prefs = prefs;
         self.save()
@@ -141,6 +185,11 @@ impl Store {
 
     pub fn set_remote_config(&mut self, config: RemoteConfig) -> Result<()> {
         self.library.remote = config;
+        self.save()
+    }
+
+    pub fn set_dictionary_config(&mut self, config: DictionaryConfig) -> Result<()> {
+        self.library.dictionary = config;
         self.save()
     }
 
@@ -157,9 +206,9 @@ impl Store {
             .map(|name| self.root.join(COVERS_DIR).join(name))
     }
 
-    /// Imports a file from disk, deduplicating by content hash.
+    /// Imports a file or an unzipped EPUB folder, deduplicating by content hash.
     pub fn import_epub(&mut self, path: impl AsRef<Path>) -> Result<Imported> {
-        let bytes = std::fs::read(path)?;
+        let bytes = crate::epub::read_source(path)?;
         self.import_bytes(bytes)
     }
 

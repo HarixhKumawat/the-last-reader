@@ -5,7 +5,7 @@
 use rune::tok::{Family, TextStyle};
 use rune::{Color, oklch, oklcha};
 
-use the_last_reader_core::model::ReaderTheme;
+use the_last_reader_core::model::{HighlightColor, ReaderTheme};
 
 /// Shared spacing so screens breathe the same way.
 pub mod space {
@@ -152,6 +152,22 @@ pub fn prose(size: f32, line_height: f32) -> TextStyle {
     TextStyle::new(size, 400.0)
         .family(READING_FAMILY)
         .lh(size * line_height)
+}
+
+/// Highlight tint for the current paper. Kept behind the ink, never on top of it.
+pub fn highlight(color: HighlightColor, theme: ReaderTheme) -> Color {
+    let (hue, chroma) = match color {
+        HighlightColor::Gold => (85.0, 0.15),
+        HighlightColor::Rose => (20.0, 0.13),
+        HighlightColor::Sage => (150.0, 0.09),
+        HighlightColor::Sky => (245.0, 0.10),
+    };
+    let lightness = match theme {
+        ReaderTheme::Dark => 0.52,
+        ReaderTheme::Sepia => 0.82,
+        ReaderTheme::Light => 0.87,
+    };
+    oklch(lightness, chroma, hue).alpha(0.42)
 }
 
 /// Six muted cloth colours for generated covers, in the order a shelf cycles them.

@@ -16,6 +16,7 @@
 //! ```
 
 pub(crate) mod entities;
+mod pack;
 mod xhtml;
 
 use std::io::Cursor;
@@ -23,6 +24,7 @@ use std::path::Path;
 
 use crate::error::{Error, Result};
 
+pub(crate) use pack::{is_exploded, pack_directory, read_source};
 pub use xhtml::{Block, InlineSpan, TextKind};
 
 /// Where the package's encryption document lives inside the archive.
@@ -84,10 +86,9 @@ impl std::fmt::Debug for Epub {
 }
 
 impl Epub {
-    /// Reads and parses an EPUB from disk.
+    /// Reads and parses a zipped EPUB, or an unzipped EPUB folder.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let bytes = std::fs::read(path)?;
-        Self::from_bytes(bytes)
+        Self::from_bytes(read_source(path)?)
     }
 
     /// Parses EPUB bytes, as downloaded or imported.

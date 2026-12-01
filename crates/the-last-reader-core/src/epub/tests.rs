@@ -87,8 +87,17 @@ fn build_epub(files: &[(&str, &[u8])]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
-fn standard_epub() -> Vec<u8> {
-    build_epub(&[
+fn write_exploded(root: &std::path::Path, files: &[(&str, &[u8])]) {
+    for (name, bytes) in files {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+}
+
+fn standard_files() -> [(&'static str, &'static [u8]); 8] {
+    [
+        ("mimetype", b"application/epub+zip"),
         ("META-INF/container.xml", CONTAINER.as_bytes()),
         ("OEBPS/content.opf", OPF.as_bytes()),
         ("OEBPS/nav.xhtml", NAV.as_bytes()),
@@ -96,7 +105,11 @@ fn standard_epub() -> Vec<u8> {
         ("OEBPS/Text/chapter2.xhtml", CHAPTER_TWO.as_bytes()),
         ("OEBPS/Images/cover.jpg", b"fake-jpeg"),
         ("OEBPS/Images/map image.png", b"fake-png"),
-    ])
+    ]
+}
+
+fn standard_epub() -> Vec<u8> {
+    build_epub(&standard_files())
 }
 
 fn book() -> Epub {
@@ -323,4 +336,45 @@ fn reads_an_upstream_rbook_fixture() {
 
     let chapter = book.chapter(0).unwrap();
     assert_eq!(chapter.blocks[0].text(), "rbook c1");
+}
+
+#[test]
+fn packs_an_unzipped_folder_into_a_readable_epub() {
+    let dir = tempfile::tempdir().unwrap();
+    write_exploded(dir.path(), &standard_files());
+
+    let first = pack_directory(dir.path()).unwrap();
+
+    // Finder metadata and archive junk must not change the content hash.
+    std::fs::write(dir.path().join(".DS_Store"), b"junk").unwrap();
+    let second = pack_directory(dir.path()).unwrap();
+    assert_eq!(first, second, "the same folder packs to the same bytes");
+
+    let book = Epub::from_bytes(first.clone()).unwrap();
+    assert_eq!(book.title(), "The Test Book");
+    assert_eq!(book.chapters().len(), 3);
+
+    // The mimetype entry must come first and stay uncompressed.
+    let mut archive = zip::ZipArchive::new(Cursor::new(first)).unwrap();
+    let entry = archive.by_index(0).unwrap();
+    assert_eq!(entry.name(), "mimetype");
+    assert_eq!(entry.compression(), zip::CompressionMethod::Stored);
+}
+
+#[test]
+fn rejects_a_folder_without_a_container() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("chapter.xhtml"), b"<p>Hello</p>").unwrap();
+
+    let error = pack_directory(dir.path()).unwrap_err();
+    assert!(error.to_string().contains("container.xml"), "{error}");
+}
+
+#[test]
+fn opens_an_unzipped_folder_directly() {
+    let dir = tempfile::tempdir().unwrap();
+    write_exploded(dir.path(), &standard_files());
+
+    let book = Epub::open(dir.path()).unwrap();
+    assert_eq!(book.title(), "The Test Book");
 }

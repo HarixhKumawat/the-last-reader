@@ -19,7 +19,10 @@ mod views;
 
 use rune::{AppSpec, Cx, El, Key, KeyEvent, Tx};
 
-use crate::state::State;
+use the_last_reader_core::dictionary::Definition;
+use the_last_reader_core::model::HighlightColor;
+
+use crate::state::{Selection, SelectionPiece, State};
 
 const FONTS: &[&[u8]] = &[
     include_bytes!("../../../assets/fonts/Inter-Regular.ttf"),
@@ -44,7 +47,15 @@ fn on_key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
 
     if event.is_command('o') {
-        views::library::open_import_dialog(state, tx);
+        match event.mods.shift {
+            true => views::library::open_folder_dialog(state, tx),
+            false => views::library::open_import_dialog(state, tx),
+        }
+        return true;
+    }
+
+    if event.is_command('d') && state.reader.is_some() {
+        state.define_selection(tx);
         return true;
     }
 
@@ -58,6 +69,19 @@ fn on_key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 state.close_url_dialog();
                 return true;
             }
+            if state.note_edit.is_some() {
+                state.close_note();
+                return true;
+            }
+            if state.selection.is_some() {
+                state.selection = None;
+                tx.clear_text_selection();
+                return true;
+            }
+            if state.dictionary_open {
+                state.close_dictionary();
+                return true;
+            }
             if state.detail.is_some() {
                 state.close_detail();
                 return true;
@@ -69,6 +93,10 @@ fn on_key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 }
                 if reader.toc_open {
                     reader.toc_open = false;
+                    return true;
+                }
+                if reader.notes_open {
+                    reader.notes_open = false;
                     return true;
                 }
             }
@@ -176,6 +204,105 @@ fn scene_toc(state: &mut State) {
     }
 }
 
+fn mark_block(state: &mut State, block: usize, chars: usize, color: HighlightColor) {
+    let Some(reader) = &state.reader else {
+        return;
+    };
+    let Some(text) = reader
+        .blocks
+        .get(block)
+        .map(|block| block.text().to_string())
+    else {
+        return;
+    };
+    let end = text
+        .char_indices()
+        .nth(chars)
+        .map(|(index, _)| index)
+        .unwrap_or(text.len());
+    let end = text[end..]
+        .find(char::is_whitespace)
+        .map(|offset| end + offset)
+        .unwrap_or(end);
+    if end == 0 {
+        return;
+    }
+
+    state.selection = Some(Selection {
+        chapter: reader.index,
+        pieces: vec![SelectionPiece {
+            block,
+            start: 0,
+            end,
+            text: text[..end].to_string(),
+        }],
+    });
+    state.highlight_selection(color, &mut Tx::default());
+}
+
+fn scene_notes(state: &mut State) {
+    scene_reader(state);
+    if let Some(reader) = &mut state.reader {
+        reader.pending = Some(0.0);
+        reader.scroll.set([0.0, 0.0]);
+    }
+    if state.highlights().is_empty() {
+        let blocks: Vec<usize> = state
+            .reader
+            .as_ref()
+            .map(|reader| {
+                reader
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, block)| block.text().len() > 40)
+                    .map(|(index, _)| index)
+                    .take(3)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        for (index, color) in blocks.iter().zip([
+            HighlightColor::Gold,
+            HighlightColor::Rose,
+            HighlightColor::Sky,
+        ]) {
+            mark_block(state, *index, 28, color);
+        }
+
+        state.open_note(0);
+        if let Some(edit) = &mut state.note_edit {
+            edit.draft =
+                rune::TextEdit::new("The lamp is the promise that someone is still awake.");
+        }
+        state.save_note();
+    }
+    state.toggle_notes();
+}
+
+fn scene_define(state: &mut State) {
+    scene_reader(state);
+    state.dictionary_open = true;
+    state.dictionary_entry = Some(Definition {
+        word: "lantern".into(),
+        phonetic: Some("\u{2c8}lan-t\u{259}rn".into()),
+        part_of_speech: Some("noun".into()),
+        senses: vec![
+            "a usually portable protective case for a light with transparent openings".into(),
+            "the chamber at the top of a lighthouse where the light is placed".into(),
+            "a light inside a lantern".into(),
+        ],
+        example: Some("a lantern swung from the mast".into()),
+        etymology: Some("Middle English lanterne, from Latin lanterna".into()),
+        source: "Merriam-Webster".into(),
+    });
+}
+
+fn scene_note_editor(state: &mut State) {
+    scene_notes(state);
+    state.open_note(0);
+}
+
 fn main() {
     rune::run(AppSpec::<State> {
         fonts: FONTS,
@@ -193,6 +320,9 @@ fn main() {
             ("browse", scene_browse),
             ("prefs", scene_prefs),
             ("toc", scene_toc),
+            ("notes", scene_notes),
+            ("note", scene_note_editor),
+            ("define", scene_define),
             ("illustration", scene_illustration),
             ("url", scene_url),
             ("dim", scene_dim),

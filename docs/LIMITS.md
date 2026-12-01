@@ -28,7 +28,10 @@ Free catalog EPUBs without `acsTokenLink` download and read normally.
 ## EPUB only
 
 - No PDF. Play Books sells PDFs; this reader does not rasterize them.
-- No MOBI, AZW, CBZ or audiobooks.
+- No MOBI, AZW, CBZ or audiobooks. `rbook` parses EPUB 2 and 3 only; these formats need another
+  parser.
+- A zipped `.epub` and an unzipped EPUB folder both import. The folder is packed into a normal
+  `.epub` copy in the library; the source folder is not modified.
 - Fixed-layout EPUBs render as reflowable text. Comics and children's books will look wrong.
 - Complex CSS is ignored: floats, absolute positioning, multi-column, custom fonts.
 - SVG images are decoded when possible; SVG **text** is not rendered by Rune's decoder.
@@ -44,6 +47,17 @@ Free catalog EPUBs without `acsTokenLink` download and read normally.
 - No two-page spread, no pagination mode, no text-to-speech, no search inside a book.
 - Chapter navigation is spine order; a malformed EPUB may expose odd chapter titles.
 
+## Annotations and dictionary
+
+- Highlights and notes live in `library.json` beside the book. They do not sync to Google or
+  another device, and there is no export yet.
+- A highlight belongs to one chapter and block. Editing the EPUB file in place can move its byte
+  range; re-importing the book may leave old highlights pointing at different words.
+- Four colours; a note attaches to a highlight. There are no freehand margin notes or drawings.
+- Define looks up the first word of the selection. It needs the network.
+- The Merriam-Webster free key allows 1,000 lookups a day, non-commercial use, two reference
+  works. Without a key the keyless `dictionaryapi.dev` entry answers; coverage and quality differ.
+
 ## Sources
 
 - Google Drive, OneDrive, Dropbox, Box, pCloud and Yandex Disk are read-only and need your own app
@@ -57,7 +71,8 @@ Free catalog EPUBs without `acsTokenLink` download and read normally.
 - pCloud tokens do not expire. Yandex tokens refresh automatically.
 - A local folder path that resolves outside the configured folder is refused.
 - A downloaded book is a local copy; removing it does not touch the remote file.
-- Only EPUB files are listed. PDFs, DRM-locked files and other formats are hidden.
+- Only EPUB files and unzipped EPUB folders are listed. PDFs, DRM-locked files and other formats are
+  hidden.
 
 ## Authentication
 
